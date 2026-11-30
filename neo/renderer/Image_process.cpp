@@ -310,7 +310,7 @@ The alpha channel is taken to be the minimum of the dots of all surrounding norm
 byte *R_MipMapWithAlphaSpecularity( const byte *in, int width, int height ) {
 	int		i, j, c, x, y, sx, sy;
 	const byte	*in_p;
-	byte	*out, *out_p;
+	byte	*out;
 	int		newWidth, newHeight;
 	float	*fbuf, *fbuf_p;
 
@@ -339,12 +339,11 @@ byte *R_MipMapWithAlphaSpecularity( const byte *in, int width, int height ) {
 		newHeight = 1;
 	}
 	out = (byte *)R_StaticAlloc( newWidth * newHeight * 4 );
-	out_p = out;
 
 	in_p = in;
 
 	for ( i=0 ; i<newHeight ; i++ ) {
-		for ( j=0 ; j<newWidth ; j++, out_p+=4 ) {
+		for ( j=0 ; j<newWidth ; j++ ) {
 			idVec3	total;
 			float	totalSpec;
 

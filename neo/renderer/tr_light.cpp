@@ -888,6 +888,14 @@ void R_AddLightSurfaces( void ) {
 	idRenderLightLocal *light;
 	viewLight_t		**ptr;
 
+	const bool skipSuppress = r_skipSuppress.GetBool();
+	const bool useLightScissors = r_useLightScissors.GetBool();
+	const bool showLightScissors = r_showLightScissors.GetBool();
+	const float lightSourceRadius = r_lightSourceRadius.GetFloat();
+	const bool useOptimizedShadows = r_useOptimizedShadows.GetBool();
+	const bool useShadowCulling = r_useShadowCulling.GetBool();
+	const bool useIndexBuffers = r_useIndexBuffers.GetBool();
+
 	// go through each visible light, possibly removing some from the list
 	ptr = &tr.viewDef->viewLights;
 	while ( *ptr ) {
@@ -900,7 +908,7 @@ void R_AddLightSurfaces( void ) {
 		}
 
 		// see if we are suppressing the light in this view
-		if ( !r_skipSuppress.GetBool() ) {
+		if ( !skipSuppress ) {
 			if ( light->parms.suppressLightInViewID
 			&& light->parms.suppressLightInViewID == tr.viewDef->renderView.viewID ) {
 				*ptr = vLight->next;
@@ -968,14 +976,14 @@ void R_AddLightSurfaces( void ) {
 			}
 		}
 
-		if ( r_useLightScissors.GetBool() ) {
+		if ( useLightScissors ) {
 			// calculate the screen area covered by the light frustum
 			// which will be used to crop the stencil cull
 			idScreenRect scissorRect = R_CalcLightScissorRectangle( vLight );
 			// intersect with the portal crossing scissor rectangle
 			vLight->scissorRect.Intersect( scissorRect );
 
-			if ( r_showLightScissors.GetBool() ) {
+			if ( showLightScissors ) {
 				R_ShowColoredScreenRect( vLight->scissorRect, light->index );
 			}
 		}
@@ -994,9 +1002,9 @@ void R_AddLightSurfaces( void ) {
 
 		// if we are doing a soft-shadow novelty test, regenerate the light with
 		// a random offset every time
-		if ( r_lightSourceRadius.GetFloat() != 0.0f ) {
+		if ( lightSourceRadius != 0.0f ) {
 			for ( int i = 0 ; i < 3 ; i++ ) {
-				light->globalLightOrigin[i] += r_lightSourceRadius.GetFloat() * ( -1 + 2 * (rand()&0xfff)/(float)0xfff );
+				light->globalLightOrigin[i] += lightSourceRadius * ( -1 + 2 * (rand()&0xfff)/(float)0xfff );
 			}
 		}
 
@@ -1020,7 +1028,7 @@ void R_AddLightSurfaces( void ) {
 		}
 
 		// add the prelight shadows for the static world geometry
-		if ( light->parms.prelightModel && r_useOptimizedShadows.GetBool() ) {
+		if ( light->parms.prelightModel && useOptimizedShadows ) {
 
 			if ( !light->parms.prelightModel->NumSurfaces() ) {
 				common->Error( "no surfs in prelight model '%s'", light->parms.prelightModel->Name() );
@@ -1032,7 +1040,7 @@ void R_AddLightSurfaces( void ) {
 			}
 
 			// these shadows will all have valid bounds, and can be culled normally
-			if ( r_useShadowCulling.GetBool() ) {
+			if ( useShadowCulling ) {
 				if ( R_CullLocalBox( tri->bounds, tr.viewDef->worldSpace.modelMatrix, 5, tr.viewDef->frustum ) ) {
 					continue;
 				}
@@ -1049,7 +1057,7 @@ void R_AddLightSurfaces( void ) {
 			// touch the shadow surface so it won't get purged
 			vertexCache.Touch( tri->shadowCache );
 
-			if ( !tri->indexCache && r_useIndexBuffers.GetBool() ) {
+			if ( !tri->indexCache && useIndexBuffers ) {
 				vertexCache.Alloc( tri->indexes, tri->numIndexes * sizeof( tri->indexes[0] ), &tri->indexCache, true );
 			}
 			if ( tri->indexCache ) {
@@ -1199,7 +1207,7 @@ void R_AddDrawSurf( const srfTriangles_t *tri, const viewEntity_t *space, const 
 	drawSurf_t		*drawSurf;
 	const float		*shaderParms;
 	static float	refRegs[MAX_EXPRESSION_REGISTERS];	// don't put on stack, or VC++ will do a page touch
-	float			generatedShaderParms[MAX_ENTITY_SHADER_PARMS];
+	viewDef_t		*viewDef = tr.viewDef;
 
 	drawSurf = (drawSurf_t *)R_FrameAlloc( sizeof( *drawSurf ) );
 	drawSurf->geo = tri;
@@ -1224,23 +1232,23 @@ void R_AddDrawSurf( const srfTriangles_t *tri, const viewEntity_t *space, const 
 	tr.sortOffset += 0.000001f;
 
 	// if it doesn't fit, resize the list
-	if ( tr.viewDef->numDrawSurfs == tr.viewDef->maxDrawSurfs ) {
-		drawSurf_t	**old = tr.viewDef->drawSurfs;
+	if ( viewDef->numDrawSurfs == viewDef->maxDrawSurfs ) {
+		drawSurf_t	**old = viewDef->drawSurfs;
 		int			count;
 
-		if ( tr.viewDef->maxDrawSurfs == 0 ) {
-			tr.viewDef->maxDrawSurfs = INITIAL_DRAWSURFS;
+		if ( viewDef->maxDrawSurfs == 0 ) {
+			viewDef->maxDrawSurfs = INITIAL_DRAWSURFS;
 			count = 0;
 		} else {
-			count = tr.viewDef->maxDrawSurfs * sizeof( tr.viewDef->drawSurfs[0] );
-			tr.viewDef->maxDrawSurfs *= 2;
+			count = viewDef->maxDrawSurfs * sizeof( viewDef->drawSurfs[0] );
+			viewDef->maxDrawSurfs *= 2;
 		}
-		tr.viewDef->drawSurfs = (drawSurf_t **)R_FrameAlloc( tr.viewDef->maxDrawSurfs * sizeof( tr.viewDef->drawSurfs[0] ) );
+		viewDef->drawSurfs = (drawSurf_t **)R_FrameAlloc( viewDef->maxDrawSurfs * sizeof( viewDef->drawSurfs[0] ) );
 		if(count > 0)
-			memcpy( tr.viewDef->drawSurfs, old, count );
+			memcpy( viewDef->drawSurfs, old, count );
 	}
-	tr.viewDef->drawSurfs[tr.viewDef->numDrawSurfs] = drawSurf;
-	tr.viewDef->numDrawSurfs++;
+	viewDef->drawSurfs[viewDef->numDrawSurfs] = drawSurf;
+	viewDef->numDrawSurfs++;
 
 	// process the shader expressions for conditionals / color / texcoords
 	const float	*constRegs = shader->ConstantRegisters();
@@ -1255,11 +1263,12 @@ void R_AddDrawSurf( const srfTriangles_t *tri, const viewEntity_t *space, const 
 		// and use that for the parm0-parm3 of the current shader, which allows a stage of
 		// a light model and light flares to pick up different flashing tables from
 		// different light shaders
+		float generatedShaderParms[MAX_ENTITY_SHADER_PARMS];
 		if ( renderEntity->referenceShader ) {
 			// evaluate the reference shader to find our shader parms
 			const shaderStage_t *pStage;
 
-			renderEntity->referenceShader->EvaluateRegisters( refRegs, renderEntity->shaderParms, tr.viewDef, renderEntity->referenceSound );
+			renderEntity->referenceShader->EvaluateRegisters( refRegs, renderEntity->shaderParms, viewDef, renderEntity->referenceSound );
 			pStage = renderEntity->referenceShader->GetStage(0);
 
 			memcpy( generatedShaderParms, renderEntity->shaderParms, sizeof( generatedShaderParms ) );
@@ -1273,32 +1282,36 @@ void R_AddDrawSurf( const srfTriangles_t *tri, const viewEntity_t *space, const 
 			shaderParms = renderEntity->shaderParms;
 		}
 
+		const int timeGroup = space->entityDef ? space->entityDef->parms.timeGroup : 0;
 		float oldFloatTime = 0.0f;
 		int oldTime = 0;
 
-		if ( space->entityDef && space->entityDef->parms.timeGroup ) {
-			oldFloatTime = tr.viewDef->floatTime;
-			oldTime = tr.viewDef->renderView.time;
+		if ( timeGroup ) {
+			oldFloatTime = viewDef->floatTime;
+			oldTime = viewDef->renderView.time;
 
-			tr.viewDef->floatTime = game->GetTimeGroupTime( space->entityDef->parms.timeGroup ) * 0.001;
-			tr.viewDef->renderView.time = game->GetTimeGroupTime( space->entityDef->parms.timeGroup );
+			int tgTime = game->GetTimeGroupTime( timeGroup );
+			viewDef->floatTime = tgTime * 0.001;
+			viewDef->renderView.time = tgTime;
 		}
 
-		shader->EvaluateRegisters( regs, shaderParms, tr.viewDef, renderEntity->referenceSound );
+		shader->EvaluateRegisters( regs, shaderParms, viewDef, renderEntity->referenceSound );
 
-		if ( space->entityDef && space->entityDef->parms.timeGroup ) {
-			tr.viewDef->floatTime = oldFloatTime;
-			tr.viewDef->renderView.time = oldTime;
+		if ( timeGroup ) {
+			viewDef->floatTime = oldFloatTime;
+			viewDef->renderView.time = oldTime;
 		}
 	}
 
 	// check for deformations
-	R_DeformDrawSurf( drawSurf );
+	if ( shader->Deform() != DFRM_NONE ) {
+		R_DeformDrawSurf( drawSurf );
+	}
 
 	// skybox surfaces need a dynamic texgen
 	switch( shader->Texgen() ) {
 		case TG_SKYBOX_CUBE:
-			R_SkyboxTexGen( drawSurf, tr.viewDef->renderView.vieworg );
+			R_SkyboxTexGen( drawSurf, viewDef->renderView.vieworg );
 			break;
 		case TG_WOBBLESKY_CUBE:
 			R_WobbleskyTexGen( drawSurf, tr.viewDef->renderView.vieworg );
@@ -1373,12 +1386,16 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 	}
 
 	// add all the surfaces
+	const int singleSurface = r_singleSurface.GetInteger();
+	const bool checkBounds = r_checkBounds.GetBool();
+	const bool useIndexBuffers = r_useIndexBuffers.GetBool();
+	const bool allowSoftParticles = r_useSoftParticles.GetBool() && r_enableDepthCapture.GetInteger() != 0 && tr.viewDef->renderView.viewID >= 0;
 	total = model->NumSurfaces();
 	for ( i = 0 ; i < total ; i++ ) {
 		const modelSurface_t	*surf = model->Surface( i );
 
 		// for debugging, only show a single surface at a time
-		if ( r_singleSurface.GetInteger() >= 0 && i != r_singleSurface.GetInteger() ) {
+		if ( singleSurface >= 0 && i != singleSurface ) {
 			continue;
 		}
 
@@ -1402,7 +1419,7 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 		}
 
 		// debugging tool to make sure we are have the correct pre-calculated bounds
-		if ( r_checkBounds.GetBool() ) {
+		if ( checkBounds ) {
 			int j, k;
 			for ( j = 0 ; j < tri->numVerts ; j++ ) {
 				for ( k = 0 ; k < 3 ; k++ ) {
@@ -1435,7 +1452,7 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 			// touch it so it won't get purged
 			vertexCache.Touch( tri->ambientCache );
 
-			if ( r_useIndexBuffers.GetBool() && !tri->indexCache ) {
+			if ( useIndexBuffers && !tri->indexCache ) {
 				vertexCache.Alloc( tri->indexes, tri->numIndexes * sizeof( tri->indexes[0] ), &tri->indexCache, true );
 			}
 			if ( tri->indexCache ) {
@@ -1444,9 +1461,7 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 
 			// Soft Particles -- SteveL #3878
 			float particle_radius = -1.0f;		// Default = disallow softening, but allow modelDepthHack if specified in the decl.
-			if ( r_useSoftParticles.GetBool() && r_enableDepthCapture.GetInteger() != 0
-				&& !shader->ReceivesLighting()          // don't soften surfaces that are meant to be solid
-				&& tr.viewDef->renderView.viewID >= 0 ) // Skip during "invisible" rendering passes (e.g. lightgem)
+			if ( allowSoftParticles && !shader->ReceivesLighting() )
 			{
 				const idRenderModelPrt* prt = dynamic_cast<const idRenderModelPrt*>( def->parms.hModel ); // yuck.
 				if ( prt )
@@ -1506,15 +1521,21 @@ void R_AddModelSurfaces( void ) {
 
 	// go through each entity that is either visible to the view, or to
 	// any light that intersects the view (for shadows)
+	const bool useEntityScissors = r_useEntityScissors.GetBool();
+	const bool showEntityScissors = r_showEntityScissors.GetBool();
+	const bool isXray = tr.viewDef->isXraySubview;
+	const bool isNegViewID = ( tr.viewDef->renderView.viewID < 0 );
+	const int curViewCount = tr.viewCount;
+	int curTimeGroup = -1;
 	for ( vEntity = tr.viewDef->viewEntitys; vEntity; vEntity = vEntity->next ) {
 
-		if ( r_useEntityScissors.GetBool() ) {
+		if ( useEntityScissors ) {
 			// calculate the screen area covered by the entity
 			idScreenRect scissorRect = R_CalcEntityScissorRectangle( vEntity );
 			// intersect with the portal crossing scissor rectangle
 			vEntity->scissorRect.Intersect( scissorRect );
 
-			if ( r_showEntityScissors.GetBool() ) {
+			if ( showEntityScissors ) {
 				R_ShowColoredScreenRect( vEntity->scissorRect, vEntity->entityDef->index );
 			}
 		}
@@ -1522,24 +1543,29 @@ void R_AddModelSurfaces( void ) {
 		float oldFloatTime = 0.0f;
 		int oldTime = 0;
 
-		game->SelectTimeGroup( vEntity->entityDef->parms.timeGroup );
+		const int timeGroup = vEntity->entityDef->parms.timeGroup;
+		if ( timeGroup != curTimeGroup ) {
+			game->SelectTimeGroup( timeGroup );
+			curTimeGroup = timeGroup;
+		}
 
-		if ( vEntity->entityDef->parms.timeGroup ) {
+		if ( timeGroup ) {
 			oldFloatTime = tr.viewDef->floatTime;
 			oldTime = tr.viewDef->renderView.time;
 
-			tr.viewDef->floatTime = game->GetTimeGroupTime( vEntity->entityDef->parms.timeGroup ) * 0.001;
-			tr.viewDef->renderView.time = game->GetTimeGroupTime( vEntity->entityDef->parms.timeGroup );
+			const int groupTime = game->GetTimeGroupTime( timeGroup );
+			tr.viewDef->floatTime = groupTime * 0.001;
+			tr.viewDef->renderView.time = groupTime;
 		}
 
-		if ( tr.viewDef->isXraySubview && vEntity->entityDef->parms.xrayIndex == 1 ) {
-			if ( vEntity->entityDef->parms.timeGroup ) {
+		if ( isXray && vEntity->entityDef->parms.xrayIndex == 1 ) {
+			if ( timeGroup ) {
 				tr.viewDef->floatTime = oldFloatTime;
 				tr.viewDef->renderView.time = oldTime;
 			}
 			continue;
-		} else if ( !tr.viewDef->isXraySubview && vEntity->entityDef->parms.xrayIndex == 2 ) {
-			if ( vEntity->entityDef->parms.timeGroup ) {
+		} else if ( !isXray && vEntity->entityDef->parms.xrayIndex == 2 ) {
+			if ( timeGroup ) {
 				tr.viewDef->floatTime = oldFloatTime;
 				tr.viewDef->renderView.time = oldTime;
 			}
@@ -1548,7 +1574,7 @@ void R_AddModelSurfaces( void ) {
 
 		// Don't let particle entities re-instantiate their dynamic model during non-visible 
 		// views (in TDM, the light gem render) -- SteveL #3970
-		if ( tr.viewDef->renderView.viewID < 0
+		if ( isNegViewID
 			&& dynamic_cast<const idRenderModelPrt*>( vEntity->entityDef->parms.hModel ) != NULL ) // yuck.
 		{
 			continue;
@@ -1558,7 +1584,7 @@ void R_AddModelSurfaces( void ) {
 		if ( !vEntity->scissorRect.IsEmpty() ) {
 			model = R_EntityDefDynamicModel( vEntity->entityDef );
 			if ( model == NULL || model->NumSurfaces() <= 0 ) {
-				if ( vEntity->entityDef->parms.timeGroup ) {
+				if ( timeGroup ) {
 					tr.viewDef->floatTime = oldFloatTime;
 					tr.viewDef->renderView.time = oldTime;
 				}
@@ -1574,11 +1600,11 @@ void R_AddModelSurfaces( void ) {
 		//
 		// for all the entity / light interactions on this entity, add them to the view
 		//
-		if ( tr.viewDef->isXraySubview ) {
+		if ( isXray ) {
 			if ( vEntity->entityDef->parms.xrayIndex == 2 ) {
 				for ( inter = vEntity->entityDef->firstInteraction; inter != NULL && !inter->IsEmpty(); inter = next ) {
 					next = inter->entityNext;
-					if ( inter->lightDef->viewCount != tr.viewCount ) {
+					if ( inter->lightDef->viewCount != curViewCount ) {
 						continue;
 					}
 					inter->AddActiveInteraction();
@@ -1593,14 +1619,14 @@ void R_AddModelSurfaces( void ) {
 				// skip any lights that aren't currently visible
 				// this is run after any lights that are turned off have already
 				// been removed from the viewLights list, and had their viewCount cleared
-				if ( inter->lightDef->viewCount != tr.viewCount ) {
+				if ( inter->lightDef->viewCount != curViewCount ) {
 					continue;
 				}
 				inter->AddActiveInteraction();
 			}
 		}
 
-		if ( vEntity->entityDef->parms.timeGroup ) {
+		if ( timeGroup ) {
 			tr.viewDef->floatTime = oldFloatTime;
 			tr.viewDef->renderView.time = oldTime;
 		}

@@ -72,6 +72,46 @@ const char *units[2][4] =
 	{ "B/s", "KB/s", "MB/s", "GB/s" }
 };
 
+// 256-byte ASCII lowercase table preserving platform char signedness for 0x80..0xFF.
+static const char asciiLowerTable[256] = {
+	'\x00','\x01','\x02','\x03','\x04','\x05','\x06','\x07','\x08','\x09','\x0a','\x0b','\x0c','\x0d','\x0e','\x0f',
+	'\x10','\x11','\x12','\x13','\x14','\x15','\x16','\x17','\x18','\x19','\x1a','\x1b','\x1c','\x1d','\x1e','\x1f',
+	'\x20','\x21','\x22','\x23','\x24','\x25','\x26','\x27','\x28','\x29','\x2a','\x2b','\x2c','\x2d','\x2e','\x2f',
+	'\x30','\x31','\x32','\x33','\x34','\x35','\x36','\x37','\x38','\x39','\x3a','\x3b','\x3c','\x3d','\x3e','\x3f',
+	'\x40','a','b','c','d','e','f','g','h','i','j','k','l','m','n','o',
+	'p','q','r','s','t','u','v','w','x','y','z','\x5b','\x5c','\x5d','\x5e','\x5f',
+	'\x60','a','b','c','d','e','f','g','h','i','j','k','l','m','n','o',
+	'p','q','r','s','t','u','v','w','x','y','z','\x7b','\x7c','\x7d','\x7e','\x7f',
+	'\x80','\x81','\x82','\x83','\x84','\x85','\x86','\x87','\x88','\x89','\x8a','\x8b','\x8c','\x8d','\x8e','\x8f',
+	'\x90','\x91','\x92','\x93','\x94','\x95','\x96','\x97','\x98','\x99','\x9a','\x9b','\x9c','\x9d','\x9e','\x9f',
+	'\xa0','\xa1','\xa2','\xa3','\xa4','\xa5','\xa6','\xa7','\xa8','\xa9','\xaa','\xab','\xac','\xad','\xae','\xaf',
+	'\xb0','\xb1','\xb2','\xb3','\xb4','\xb5','\xb6','\xb7','\xb8','\xb9','\xba','\xbb','\xbc','\xbd','\xbe','\xbf',
+	'\xc0','\xc1','\xc2','\xc3','\xc4','\xc5','\xc6','\xc7','\xc8','\xc9','\xca','\xcb','\xcc','\xcd','\xce','\xcf',
+	'\xd0','\xd1','\xd2','\xd3','\xd4','\xd5','\xd6','\xd7','\xd8','\xd9','\xda','\xdb','\xdc','\xdd','\xde','\xdf',
+	'\xe0','\xe1','\xe2','\xe3','\xe4','\xe5','\xe6','\xe7','\xe8','\xe9','\xea','\xeb','\xec','\xed','\xee','\xef',
+	'\xf0','\xf1','\xf2','\xf3','\xf4','\xf5','\xf6','\xf7','\xf8','\xf9','\xfa','\xfb','\xfc','\xfd','\xfe','\xff'
+};
+
+// Same as asciiLowerTable, plus '\\' -> '/' for path normalization and IcmpPath.
+static const char asciiLowerPathTable[256] = {
+	'\x00','\x01','\x02','\x03','\x04','\x05','\x06','\x07','\x08','\x09','\x0a','\x0b','\x0c','\x0d','\x0e','\x0f',
+	'\x10','\x11','\x12','\x13','\x14','\x15','\x16','\x17','\x18','\x19','\x1a','\x1b','\x1c','\x1d','\x1e','\x1f',
+	'\x20','\x21','\x22','\x23','\x24','\x25','\x26','\x27','\x28','\x29','\x2a','\x2b','\x2c','\x2d','\x2e','\x2f',
+	'\x30','\x31','\x32','\x33','\x34','\x35','\x36','\x37','\x38','\x39','\x3a','\x3b','\x3c','\x3d','\x3e','\x3f',
+	'\x40','a','b','c','d','e','f','g','h','i','j','k','l','m','n','o',
+	'p','q','r','s','t','u','v','w','x','y','z','\x5b','/','\x5d','\x5e','\x5f',
+	'\x60','a','b','c','d','e','f','g','h','i','j','k','l','m','n','o',
+	'p','q','r','s','t','u','v','w','x','y','z','\x7b','\x7c','\x7d','\x7e','\x7f',
+	'\x80','\x81','\x82','\x83','\x84','\x85','\x86','\x87','\x88','\x89','\x8a','\x8b','\x8c','\x8d','\x8e','\x8f',
+	'\x90','\x91','\x92','\x93','\x94','\x95','\x96','\x97','\x98','\x99','\x9a','\x9b','\x9c','\x9d','\x9e','\x9f',
+	'\xa0','\xa1','\xa2','\xa3','\xa4','\xa5','\xa6','\xa7','\xa8','\xa9','\xaa','\xab','\xac','\xad','\xae','\xaf',
+	'\xb0','\xb1','\xb2','\xb3','\xb4','\xb5','\xb6','\xb7','\xb8','\xb9','\xba','\xbb','\xbc','\xbd','\xbe','\xbf',
+	'\xc0','\xc1','\xc2','\xc3','\xc4','\xc5','\xc6','\xc7','\xc8','\xc9','\xca','\xcb','\xcc','\xcd','\xce','\xcf',
+	'\xd0','\xd1','\xd2','\xd3','\xd4','\xd5','\xd6','\xd7','\xd8','\xd9','\xda','\xdb','\xdc','\xdd','\xde','\xdf',
+	'\xe0','\xe1','\xe2','\xe3','\xe4','\xe5','\xe6','\xe7','\xe8','\xe9','\xea','\xeb','\xec','\xed','\xee','\xef',
+	'\xf0','\xf1','\xf2','\xf3','\xf4','\xf5','\xf6','\xf7','\xf8','\xf9','\xfa','\xfb','\xfc','\xfd','\xfe','\xff'
+};
+
 /*
 ============
 idStr::ColorForIndex
@@ -188,7 +228,7 @@ void idStr::operator=( const char *text ) {
 
 	l = strlen( text );
 	EnsureAlloced( l + 1, false );
-	strcpy( data, text );
+	memcpy( data, text, l + 1 );
 	len = l;
 }
 
@@ -264,13 +304,13 @@ Several metacharacter may be used in the filter.
 */
 bool idStr::Filter( const char *filter, const char *name, bool casesensitive ) {
 	idStr buf;
-	int i, found, index;
+	int found, index;
 
 	while(*filter) {
 		if (*filter == '*') {
 			filter++;
 			buf.Empty();
-			for (i = 0; *filter; i++) {
+			while (*filter) {
 				if ( *filter == '*' || *filter == '?' || (*filter == '[' && *(filter+1) != '[') ) {
 					break;
 				}
@@ -373,22 +413,18 @@ idStr::StripMediaName
 =============
 */
 void idStr::StripMediaName( const char *name, idStr &mediaName ) {
-	char c;
-
-	mediaName.Empty();
-
-	for ( c = *name; c; c = *(++name) ) {
-		// truncate at an extension
-		if ( c == '.' ) {
-			break;
-		}
-		// convert backslashes to forward slashes
-		if ( c == '\\' ) {
-			mediaName.Append( '/' );
-		} else {
-			mediaName.Append( idStr::ToLower( c ) );
-		}
+	const char *p = name;
+	while ( *p && *p != '.' ) {
+		p++;
 	}
+	int n = (int)(p - name);
+	mediaName.EnsureAlloced( n + 1, false );
+	char *dst = mediaName.data;
+	for ( int i = 0; i < n; i++ ) {
+		dst[i] = asciiLowerPathTable[(unsigned char)name[i]];
+	}
+	dst[n] = '\0';
+	mediaName.len = n;
 }
 
 /*
@@ -399,26 +435,12 @@ idStr::CheckExtension
 bool idStr::CheckExtension( const char *name, const char *ext ) {
 	const char *s1 = name + Length( name ) - 1;
 	const char *s2 = ext + Length( ext ) - 1;
-	int c1, c2, d;
 
 	do {
-		c1 = *s1--;
-		c2 = *s2--;
+		unsigned char c1 = (unsigned char)*s1--;
+		unsigned char c2 = (unsigned char)*s2--;
 
-		d = c1 - c2;
-		while( d ) {
-			if ( c1 <= 'Z' && c1 >= 'A' ) {
-				d += ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
-			}
-			if ( c2 <= 'Z' && c2 >= 'A' ) {
-				d -= ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
-			}
+		if ( c1 != c2 && asciiLowerTable[c1] != asciiLowerTable[c2] ) {
 			return false;
 		}
 	} while( s1 > name && s2 > ext );
@@ -1168,31 +1190,19 @@ idStr::Icmp
 ================
 */
 int idStr::Icmp( const char *s1, const char *s2 ) {
-	int c1, c2, d;
+	for ( ;; ) {
+		unsigned char c1 = (unsigned char)*s1++;
+		unsigned char c2 = (unsigned char)*s2++;
 
-	do {
-		c1 = *s1++;
-		c2 = *s2++;
-
-		d = c1 - c2;
-		while( d ) {
-			if ( c1 <= 'Z' && c1 >= 'A' ) {
-				d += ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
+		if ( c1 != c2 ) {
+			int d = (int)asciiLowerTable[c1] - (int)asciiLowerTable[c2];
+			if ( d ) {
+				return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
 			}
-			if ( c2 <= 'Z' && c2 >= 'A' ) {
-				d -= ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
-			}
-			return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
+		} else if ( !c1 ) {
+			return 0;		// strings are equal
 		}
-	} while( c1 );
-
-	return 0;		// strings are equal
+	}
 }
 
 /*
@@ -1201,37 +1211,23 @@ idStr::Icmpn
 ================
 */
 int idStr::Icmpn( const char *s1, const char *s2, int n ) {
-	int c1, c2, d;
-
 	assert( n >= 0 );
 
-	do {
-		c1 = *s1++;
-		c2 = *s2++;
+	while ( n-- ) {
+		unsigned char c1 = (unsigned char)*s1++;
+		unsigned char c2 = (unsigned char)*s2++;
 
-		if ( !n-- ) {
-			return 0;		// strings are equal until end point
-		}
-
-		d = c1 - c2;
-		while( d ) {
-			if ( c1 <= 'Z' && c1 >= 'A' ) {
-				d += ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
+		if ( c1 != c2 ) {
+			int d = (int)asciiLowerTable[c1] - (int)asciiLowerTable[c2];
+			if ( d ) {
+				return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
 			}
-			if ( c2 <= 'Z' && c2 >= 'A' ) {
-				d -= ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
-			}
-			return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
+		} else if ( !c1 ) {
+			return 0;		// strings are equal
 		}
-	} while( c1 );
+	}
 
-	return 0;		// strings are equal
+	return 0;		// strings are equal until end point
 }
 
 /*
@@ -1240,37 +1236,25 @@ idStr::Icmp
 ================
 */
 int idStr::IcmpNoColor( const char *s1, const char *s2 ) {
-	int c1, c2, d;
-
-	do {
+	for ( ;; ) {
 		while ( idStr::IsColor( s1 ) ) {
 			s1 += 2;
 		}
 		while ( idStr::IsColor( s2 ) ) {
 			s2 += 2;
 		}
-		c1 = *s1++;
-		c2 = *s2++;
+		unsigned char c1 = (unsigned char)*s1++;
+		unsigned char c2 = (unsigned char)*s2++;
 
-		d = c1 - c2;
-		while( d ) {
-			if ( c1 <= 'Z' && c1 >= 'A' ) {
-				d += ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
+		if ( c1 != c2 ) {
+			int d = (int)asciiLowerTable[c1] - (int)asciiLowerTable[c2];
+			if ( d ) {
+				return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
 			}
-			if ( c2 <= 'Z' && c2 >= 'A' ) {
-				d -= ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
-			}
-			return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
+		} else if ( !c1 ) {
+			return 0;		// strings are equal
 		}
-	} while( c1 );
-
-	return 0;		// strings are equal
+	}
 }
 
 /*
@@ -1279,67 +1263,45 @@ idStr::IcmpPath
 ================
 */
 int idStr::IcmpPath( const char *s1, const char *s2 ) {
-	int c1, c2, d;
-
 #if 0
 //#if !defined( _WIN32 )
 	idLib::common->Printf( "WARNING: IcmpPath used on a case-sensitive filesystem?\n" );
 #endif
 
-	do {
-		c1 = *s1++;
-		c2 = *s2++;
+	for ( ;; ) {
+		unsigned char c1 = (unsigned char)*s1++;
+		unsigned char c2 = (unsigned char)*s2++;
 
-		d = c1 - c2;
-		while( d ) {
-			if ( c1 <= 'Z' && c1 >= 'A' ) {
-				d += ('a' - 'A');
-				if ( !d ) {
-					break;
+		if ( c1 != c2 ) {
+			int d = (int)asciiLowerPathTable[c1] - (int)asciiLowerPathTable[c2];
+			if ( d ) {
+				// make sure folders come first
+				int k1 = c1;
+				int k2 = c2;
+				while( k1 ) {
+					if ( k1 == '/' || k1 == '\\' ) {
+						break;
+					}
+					k1 = *s1++;
 				}
-			}
-			if ( c1 == '\\' ) {
-				d += ('/' - '\\');
-				if ( !d ) {
-					break;
+				while( k2 ) {
+					if ( k2 == '/' || k2 == '\\' ) {
+						break;
+					}
+					k2 = *s2++;
 				}
-			}
-			if ( c2 <= 'Z' && c2 >= 'A' ) {
-				d -= ('a' - 'A');
-				if ( !d ) {
-					break;
+				if ( k1 && !k2 ) {
+					return -1;
+				} else if ( !k1 && k2 ) {
+					return 1;
 				}
+				// same folder depth so use the regular compare
+				return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
 			}
-			if ( c2 == '\\' ) {
-				d -= ('/' - '\\');
-				if ( !d ) {
-					break;
-				}
-			}
-			// make sure folders come first
-			while( c1 ) {
-				if ( c1 == '/' || c1 == '\\' ) {
-					break;
-				}
-				c1 = *s1++;
-			}
-			while( c2 ) {
-				if ( c2 == '/' || c2 == '\\' ) {
-					break;
-				}
-				c2 = *s2++;
-			}
-			if ( c1 && !c2 ) {
-				return -1;
-			} else if ( !c1 && c2 ) {
-				return 1;
-			}
-			// same folder depth so use the regular compare
-			return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
+		} else if ( !c1 ) {
+			return 0;
 		}
-	} while( c1 );
-
-	return 0;
+	}
 }
 
 /*
@@ -1348,8 +1310,6 @@ idStr::IcmpnPath
 ================
 */
 int idStr::IcmpnPath( const char *s1, const char *s2, int n ) {
-	int c1, c2, d;
-
 #if 0
 //#if !defined( _WIN32 )
 	idLib::common->Printf( "WARNING: IcmpPath used on a case-sensitive filesystem?\n" );
@@ -1357,62 +1317,40 @@ int idStr::IcmpnPath( const char *s1, const char *s2, int n ) {
 
 	assert( n >= 0 );
 
-	do {
-		c1 = *s1++;
-		c2 = *s2++;
+	while ( n-- ) {
+		unsigned char c1 = (unsigned char)*s1++;
+		unsigned char c2 = (unsigned char)*s2++;
 
-		if ( !n-- ) {
-			return 0;		// strings are equal until end point
+		if ( c1 != c2 ) {
+			int d = (int)asciiLowerPathTable[c1] - (int)asciiLowerPathTable[c2];
+			if ( d ) {
+				// make sure folders come first
+				int k1 = c1;
+				int k2 = c2;
+				while( k1 ) {
+					if ( k1 == '/' || k1 == '\\' ) {
+						break;
+					}
+					k1 = *s1++;
+				}
+				while( k2 ) {
+					if ( k2 == '/' || k2 == '\\' ) {
+						break;
+					}
+					k2 = *s2++;
+				}
+				if ( k1 && !k2 ) {
+					return -1;
+				} else if ( !k1 && k2 ) {
+					return 1;
+				}
+				// same folder depth so use the regular compare
+				return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
+			}
+		} else if ( !c1 ) {
+			return 0;
 		}
-
-		d = c1 - c2;
-		while( d ) {
-			if ( c1 <= 'Z' && c1 >= 'A' ) {
-				d += ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
-			}
-			if ( c1 == '\\' ) {
-				d += ('/' - '\\');
-				if ( !d ) {
-					break;
-				}
-			}
-			if ( c2 <= 'Z' && c2 >= 'A' ) {
-				d -= ('a' - 'A');
-				if ( !d ) {
-					break;
-				}
-			}
-			if ( c2 == '\\' ) {
-				d -= ('/' - '\\');
-				if ( !d ) {
-					break;
-				}
-			}
-			// make sure folders come first
-			while( c1 ) {
-				if ( c1 == '/' || c1 == '\\' ) {
-					break;
-				}
-				c1 = *s1++;
-			}
-			while( c2 ) {
-				if ( c2 == '/' || c2 == '\\' ) {
-					break;
-				}
-				c2 = *s2++;
-			}
-			if ( c1 && !c2 ) {
-				return -1;
-			} else if ( !c1 && c2 ) {
-				return 1;
-			}
-			// same folder depth so use the regular compare
-			return ( INTSIGNBITNOTSET( d ) << 1 ) - 1;
-		}
-	} while( c1 );
+	}
 
 	return 0;
 }

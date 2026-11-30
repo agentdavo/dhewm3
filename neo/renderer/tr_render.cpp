@@ -91,14 +91,15 @@ void RB_DrawElementsWithCounters( const srfTriangles_t *tri ) {
 		}
 	}
 
-	if ( tri->indexCache && r_useIndexBuffers.GetBool() ) {
+	const bool useIndexBuffers = r_useIndexBuffers.GetBool();
+	if ( tri->indexCache && useIndexBuffers ) {
 		qglDrawElements( GL_TRIANGLES,
 						r_singleTriangle.GetBool() ? 3 : tri->numIndexes,
 						GL_INDEX_TYPE,
 						(int *)vertexCache.Position( tri->indexCache ) );
 		backEnd.pc.c_vboIndexes += tri->numIndexes;
 	} else {
-		if ( r_useIndexBuffers.GetBool() ) {
+		if ( useIndexBuffers ) {
 			vertexCache.UnbindIndex();
 		}
 		qglDrawElements( GL_TRIANGLES,
@@ -115,25 +116,58 @@ RB_DrawShadowElementsWithCounters
 May not use all the indexes in the surface if caps are skipped
 ================
 */
-void RB_DrawShadowElementsWithCounters( const srfTriangles_t *tri, int numIndexes ) {
+#if defined(BAREMETAL) && GL_INDEX_TYPE == GL_UNSIGNED_INT
+extern "C" {
+int bm_direct_cpu_shadows;
+uint64_t bm_direct_shadow_attempts;
+uint64_t bm_direct_shadow_accepts;
+int bm_submit_native_shadow( const void *clientVertices, unsigned int vertexBuffer, size_t offset,
+    int vertexCount, const int *indices, int indexCount );
+}
+
+static bool RB_TryNativeCPUShadow( const srfTriangles_t *tri, int count, int capCount ) {
+	static_assert( sizeof( shadowCache_t ) == 4 * sizeof( float ), "shadow vertex stride" );
+	const vertCache_t *cache = tri->shadowCache;
+	if ( !cache || cache->indexBuffer || cache->offset < 0 || cache->size < 0 ||
+		tri->numVerts <= 0 || static_cast<size_t>( cache->size ) / sizeof( shadowCache_t ) <
+		static_cast<size_t>( tri->numVerts ) || count > capCount || capCount > tri->numIndexes ) {
+		return false;
+	}
+	const void *client = cache->virtMem ? static_cast<const byte *>( cache->virtMem ) + cache->offset : NULL;
+	return bm_submit_native_shadow( client, cache->vbo, static_cast<size_t>( cache->offset ),
+		tri->numVerts, tri->indexes, count ) != 0;
+}
+#endif
+
+void RB_DrawShadowElementsWithCounters( const srfTriangles_t *tri, int numIndexes, bool cpuShadow ) {
 	backEnd.pc.c_shadowElements++;
 	backEnd.pc.c_shadowIndexes += numIndexes;
 	backEnd.pc.c_shadowVertexes += tri->numVerts;
 
-	if ( tri->indexCache && r_useIndexBuffers.GetBool() ) {
+	const bool useIndexBuffers = r_useIndexBuffers.GetBool();
+	if ( tri->indexCache && useIndexBuffers ) {
 		qglDrawElements( GL_TRIANGLES,
 						r_singleTriangle.GetBool() ? 3 : numIndexes,
 						GL_INDEX_TYPE,
 						(int *)vertexCache.Position( tri->indexCache ) );
 		backEnd.pc.c_vboIndexes += numIndexes;
 	} else {
-		if ( r_useIndexBuffers.GetBool() ) {
+		if ( useIndexBuffers ) {
 			vertexCache.UnbindIndex();
 		}
-		qglDrawElements( GL_TRIANGLES,
-						r_singleTriangle.GetBool() ? 3 : numIndexes,
-						GL_INDEX_TYPE,
-						tri->indexes );
+		const int count = r_singleTriangle.GetBool() ? 3 : numIndexes;
+#if defined(BAREMETAL) && GL_INDEX_TYPE == GL_UNSIGNED_INT
+		if ( cpuShadow && bm_direct_cpu_shadows ) {
+			++bm_direct_shadow_attempts;
+			if ( RB_TryNativeCPUShadow( tri, count, numIndexes ) ) {
+				++bm_direct_shadow_accepts;
+				return;
+			}
+		}
+#else
+		(void)cpuShadow;
+#endif
+		qglDrawElements( GL_TRIANGLES, count, GL_INDEX_TYPE, tri->indexes );
 	}
 }
 
@@ -234,30 +268,34 @@ void RB_RenderDrawSurfListWithFunction( drawSurf_t **drawSurfs, int numDrawSurfs
 											  void (*triFunc_)( const drawSurf_t *) ) {
 	int				i;
 	const drawSurf_t		*drawSurf;
+	const bool		useScissor = r_useScissor.GetBool();
+	const int		vpX1 = backEnd.viewDef->viewport.x1;
+	const int		vpY1 = backEnd.viewDef->viewport.y1;
 
 	backEnd.currentSpace = NULL;
 
 	for (i = 0  ; i < numDrawSurfs ; i++ ) {
 		drawSurf = drawSurfs[i];
+		const viewEntity_t *space = drawSurf->space;
 
 		// change the matrix if needed
-		if ( drawSurf->space != backEnd.currentSpace ) {
-			qglLoadMatrixf( drawSurf->space->modelViewMatrix );
+		if ( space != backEnd.currentSpace ) {
+			qglLoadMatrixf( space->modelViewMatrix );
 		}
 
-		if ( drawSurf->space->weaponDepthHack ) {
+		if ( space->weaponDepthHack ) {
 			RB_EnterWeaponDepthHack();
 		}
 
-		if ( drawSurf->space->modelDepthHack != 0.0f ) {
-			RB_EnterModelDepthHack( drawSurf->space->modelDepthHack );
+		if ( space->modelDepthHack != 0.0f ) {
+			RB_EnterModelDepthHack( space->modelDepthHack );
 		}
 
 		// change the scissor if needed
-		if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( drawSurf->scissorRect ) ) {
+		if ( useScissor && !backEnd.currentScissor.Equals( drawSurf->scissorRect ) ) {
 			backEnd.currentScissor = drawSurf->scissorRect;
-			qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-				backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
+			qglScissor( vpX1 + backEnd.currentScissor.x1,
+				vpY1 + backEnd.currentScissor.y1,
 				backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
 				backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
 		}
@@ -265,11 +303,11 @@ void RB_RenderDrawSurfListWithFunction( drawSurf_t **drawSurfs, int numDrawSurfs
 		// render it
 		triFunc_( drawSurf );
 
-		if ( drawSurf->space->weaponDepthHack || drawSurf->space->modelDepthHack != 0.0f ) {
+		if ( space->weaponDepthHack || space->modelDepthHack != 0.0f ) {
 			RB_LeaveDepthHack();
 		}
 
-		backEnd.currentSpace = drawSurf->space;
+		backEnd.currentSpace = space;
 	}
 }
 
@@ -281,28 +319,33 @@ RB_RenderDrawSurfChainWithFunction
 void RB_RenderDrawSurfChainWithFunction( const drawSurf_t *drawSurfs,
 										void (*triFunc_)( const drawSurf_t *) ) {
 	const drawSurf_t		*drawSurf;
+	const bool		useScissor = r_useScissor.GetBool();
+	const int		vpX1 = backEnd.viewDef->viewport.x1;
+	const int		vpY1 = backEnd.viewDef->viewport.y1;
 
 	backEnd.currentSpace = NULL;
 
 	for ( drawSurf = drawSurfs ; drawSurf ; drawSurf = drawSurf->nextOnLight ) {
+		const viewEntity_t *space = drawSurf->space;
+
 		// change the matrix if needed
-		if ( drawSurf->space != backEnd.currentSpace ) {
-			qglLoadMatrixf( drawSurf->space->modelViewMatrix );
+		if ( space != backEnd.currentSpace ) {
+			qglLoadMatrixf( space->modelViewMatrix );
 		}
 
-		if ( drawSurf->space->weaponDepthHack ) {
+		if ( space->weaponDepthHack ) {
 			RB_EnterWeaponDepthHack();
 		}
 
-		if ( drawSurf->space->modelDepthHack ) {
-			RB_EnterModelDepthHack( drawSurf->space->modelDepthHack );
+		if ( space->modelDepthHack ) {
+			RB_EnterModelDepthHack( space->modelDepthHack );
 		}
 
 		// change the scissor if needed
-		if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( drawSurf->scissorRect ) ) {
+		if ( useScissor && !backEnd.currentScissor.Equals( drawSurf->scissorRect ) ) {
 			backEnd.currentScissor = drawSurf->scissorRect;
-			qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-				backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
+			qglScissor( vpX1 + backEnd.currentScissor.x1,
+				vpY1 + backEnd.currentScissor.y1,
 				backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
 				backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
 		}
@@ -310,11 +353,11 @@ void RB_RenderDrawSurfChainWithFunction( const drawSurf_t *drawSurfs,
 		// render it
 		triFunc_( drawSurf );
 
-		if ( drawSurf->space->weaponDepthHack || drawSurf->space->modelDepthHack != 0.0f ) {
+		if ( space->weaponDepthHack || space->modelDepthHack != 0.0f ) {
 			RB_LeaveDepthHack();
 		}
 
-		backEnd.currentSpace = drawSurf->space;
+		backEnd.currentSpace = space;
 	}
 }
 
@@ -512,6 +555,7 @@ void RB_DetermineLightScale( void ) {
 	// if there are no lights, this will remain at 1.0, so GUI-only
 	// rendering will not lose any bits of precision
 	max = 1.0;
+	const float lightScale = r_lightScale.GetFloat();
 
 	for ( vLight = backEnd.viewDef->viewLights ; vLight ; vLight = vLight->next ) {
 		// lights with no surfaces or shaderparms may still be present
@@ -526,7 +570,7 @@ void RB_DetermineLightScale( void ) {
 		for ( i = 0 ; i < numStages ; i++ ) {
 			stage = shader->GetStage( i );
 			for ( j = 0 ; j < 3 ; j++ ) {
-				float	v = r_lightScale.GetFloat() * vLight->shaderRegisters[ stage->color.registers[j] ];
+				float	v = lightScale * vLight->shaderRegisters[ stage->color.registers[j] ];
 				if ( v > max ) {
 					max = v;
 				}
@@ -536,10 +580,10 @@ void RB_DetermineLightScale( void ) {
 
 	backEnd.pc.maxLightValue = max;
 	if ( max <= tr.backEndRendererMaxLight ) {
-		backEnd.lightScale = r_lightScale.GetFloat();
+		backEnd.lightScale = lightScale;
 		backEnd.overBright = 1.0;
 	} else {
-		backEnd.lightScale = r_lightScale.GetFloat() * tr.backEndRendererMaxLight / max;
+		backEnd.lightScale = lightScale * tr.backEndRendererMaxLight / max;
 		backEnd.overBright = max / tr.backEndRendererMaxLight;
 	}
 }
@@ -655,18 +699,19 @@ void R_SetDrawInteraction( const shaderStage_t *surfaceStage, const float *surfa
 RB_SubmittInteraction
 =================
 */
-static void RB_SubmittInteraction( drawInteraction_t *din, void (*DrawInteraction)(const drawInteraction_t *) ) {
+static void RB_SubmittInteraction( drawInteraction_t *din, void (*DrawInteraction)(const drawInteraction_t *),
+	bool skipDiffuse, bool skipSpecular, bool skipBump ) {
 	if ( !din->bumpImage ) {
 		return;
 	}
 
-	if ( !din->diffuseImage || r_skipDiffuse.GetBool() ) {
+	if ( !din->diffuseImage || skipDiffuse ) {
 		din->diffuseImage = globalImages->blackImage;
 	}
-	if ( !din->specularImage || r_skipSpecular.GetBool() || din->ambientLight ) {
+	if ( !din->specularImage || skipSpecular || din->ambientLight ) {
 		din->specularImage = globalImages->blackImage;
 	}
-	if ( !din->bumpImage || r_skipBump.GetBool() ) {
+	if ( !din->bumpImage || skipBump ) {
 		din->bumpImage = globalImages->flatNormalMap;
 	}
 
@@ -680,6 +725,37 @@ static void RB_SubmittInteraction( drawInteraction_t *din, void (*DrawInteractio
 		din->specularColor[2] > 0 ) && din->specularImage != globalImages->blackImage ) ) {
 		DrawInteraction( din );
 	}
+}
+
+struct rbInteractionPassCfg_t {
+	bool active;
+	bool skipInteractions;
+	bool allowNoSpecular;
+	bool useScissor;
+	bool skipDiffuse;
+	bool skipSpecular;
+	bool skipBump;
+	int  vpX1;
+	int  vpY1;
+};
+
+static rbInteractionPassCfg_t rbInteractionPassCfg;
+
+void RB_BeginInteractionPass( void ) {
+	rbInteractionPassCfg.active = true;
+	rbInteractionPassCfg.skipInteractions = r_skipInteractions.GetBool();
+	int noSpecVar = r_supportNoSpecular.GetInteger();
+	rbInteractionPassCfg.allowNoSpecular = ( noSpecVar == 1 ) || ( noSpecVar == -1 && tr.allowNoSpecular );
+	rbInteractionPassCfg.useScissor = r_useScissor.GetBool();
+	rbInteractionPassCfg.skipDiffuse = r_skipDiffuse.GetBool();
+	rbInteractionPassCfg.skipSpecular = r_skipSpecular.GetBool();
+	rbInteractionPassCfg.skipBump = r_skipBump.GetBool();
+	rbInteractionPassCfg.vpX1 = backEnd.viewDef->viewport.x1;
+	rbInteractionPassCfg.vpY1 = backEnd.viewDef->viewport.y1;
+}
+
+void RB_EndInteractionPass( void ) {
+	rbInteractionPassCfg.active = false;
 }
 
 /*
@@ -702,60 +778,98 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 	inter.specularMatrix[0].Zero();
 	inter.specularMatrix[1].Zero();
 
-	if ( r_skipInteractions.GetBool() || !surf->geo || !surf->geo->ambientCache ) {
+	const bool useCfg = rbInteractionPassCfg.active;
+	const bool skipInteractions = useCfg ? rbInteractionPassCfg.skipInteractions : r_skipInteractions.GetBool();
+	if ( skipInteractions || !surf->geo || !surf->geo->ambientCache ) {
 		return;
 	}
 
 	// DG: support lights nospecular parm, if desired by mapper and/or user
-	int noSpecVar = r_supportNoSpecular.GetInteger();
-	bool allowNoSpecular = (noSpecVar == 1);
-	if ( noSpecVar == -1 ) {
-		// r_supportNoSpecular -1 only allows nospecular if the map enables
-		// it in the worldspawn by setting "allow_nospecular" "1"
-		// the value of that is saved in tr.allowNoSpecular by idRenderSystemLocal::EndLevelLoad()
-		allowNoSpecular = tr.allowNoSpecular;
+	bool allowNoSpecular;
+	if ( useCfg ) {
+		allowNoSpecular = rbInteractionPassCfg.allowNoSpecular;
+	} else {
+		int noSpecVar = r_supportNoSpecular.GetInteger();
+		allowNoSpecular = ( noSpecVar == 1 ) || ( noSpecVar == -1 && tr.allowNoSpecular );
 	}
 
+	const viewEntity_t *space = surf->space;
+
 	// change the matrix and light projection vectors if needed
-	if ( surf->space != backEnd.currentSpace ) {
-		backEnd.currentSpace = surf->space;
-		qglLoadMatrixf( surf->space->modelViewMatrix );
+	if ( space != backEnd.currentSpace ) {
+		backEnd.currentSpace = space;
+		qglLoadMatrixf( space->modelViewMatrix );
 	}
 
 	// change the scissor if needed
-	if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( surf->scissorRect ) ) {
+	const bool useScissor = useCfg ? rbInteractionPassCfg.useScissor : r_useScissor.GetBool();
+	if ( useScissor && !backEnd.currentScissor.Equals( surf->scissorRect ) ) {
 		backEnd.currentScissor = surf->scissorRect;
-		qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-			backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
+		const int vpX1 = useCfg ? rbInteractionPassCfg.vpX1 : backEnd.viewDef->viewport.x1;
+		const int vpY1 = useCfg ? rbInteractionPassCfg.vpY1 : backEnd.viewDef->viewport.y1;
+		qglScissor( vpX1 + backEnd.currentScissor.x1,
+			vpY1 + backEnd.currentScissor.y1,
 			backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
 			backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
 	}
 
 	// hack depth range if needed
-	if ( surf->space->weaponDepthHack ) {
+	if ( space->weaponDepthHack ) {
 		RB_EnterWeaponDepthHack();
 	}
 
-	if ( surf->space->modelDepthHack ) {
-		RB_EnterModelDepthHack( surf->space->modelDepthHack );
+	if ( space->modelDepthHack ) {
+		RB_EnterModelDepthHack( space->modelDepthHack );
 	}
 
 	inter.surf = surf;
 	inter.lightFalloffImage = vLight->falloffImage;
 
-	R_GlobalPointToLocal( surf->space->modelMatrix, vLight->globalLightOrigin, inter.localLightOrigin.ToVec3() );
-	R_GlobalPointToLocal( surf->space->modelMatrix, backEnd.viewDef->renderView.vieworg, inter.localViewOrigin.ToVec3() );
+	// Cache light/view local-space transforms when consecutive surfaces share
+	// the same (frame, viewDef, vLight, space) — true for ~75% of interactions
+	// (all worldSpace surfaces on a light).
+	static int cachedFrameCount = -1;
+	static const viewDef_t *cachedViewDef = NULL;
+	static const viewLight_t *cachedVLight = NULL;
+	static const viewEntity_t *cachedSpace = NULL;
+	static idVec3 cachedLocalLightOrigin;
+	static idVec3 cachedLocalViewOrigin;
+	static idPlane cachedLightProject[4];
+
+	const idPlane *srcLightProject;
+	if ( cachedFrameCount == backEnd.frameCount &&
+		 cachedViewDef == backEnd.viewDef &&
+		 cachedVLight == vLight &&
+		 cachedSpace == space ) {
+		inter.localLightOrigin.ToVec3() = cachedLocalLightOrigin;
+		inter.localViewOrigin.ToVec3() = cachedLocalViewOrigin;
+		srcLightProject = cachedLightProject;
+	} else {
+		R_GlobalPointToLocal( space->modelMatrix, vLight->globalLightOrigin, inter.localLightOrigin.ToVec3() );
+		R_GlobalPointToLocal( space->modelMatrix, backEnd.viewDef->renderView.vieworg, inter.localViewOrigin.ToVec3() );
+		for ( int i = 0 ; i < 4 ; i++ ) {
+			R_GlobalPlaneToLocal( space->modelMatrix, backEnd.vLight->lightProject[i], cachedLightProject[i] );
+		}
+		cachedFrameCount = backEnd.frameCount;
+		cachedViewDef = backEnd.viewDef;
+		cachedVLight = vLight;
+		cachedSpace = space;
+		cachedLocalLightOrigin = inter.localLightOrigin.ToVec3();
+		cachedLocalViewOrigin = inter.localViewOrigin.ToVec3();
+		srcLightProject = cachedLightProject;
+	}
 	inter.localLightOrigin[3] = 0;
 	inter.localViewOrigin[3] = 1;
 	inter.ambientLight = lightShader->IsAmbientLight();
 
-	// the base projections may be modified by texture matrix on light stages
-	idPlane lightProject[4];
-	for ( int i = 0 ; i < 4 ; i++ ) {
-		R_GlobalPlaneToLocal( surf->space->modelMatrix, backEnd.vLight->lightProject[i], lightProject[i] );
-	}
+	const bool skipDiffuse = useCfg ? rbInteractionPassCfg.skipDiffuse : r_skipDiffuse.GetBool();
+	const bool skipSpecular = useCfg ? rbInteractionPassCfg.skipSpecular : r_skipSpecular.GetBool();
+	const bool skipBump = useCfg ? rbInteractionPassCfg.skipBump : r_skipBump.GetBool();
+	const int numLightStages = lightShader->GetNumStages();
+	const int numSurfaceStages = surfaceShader->GetNumStages();
+	const bool lightNoSpecular = allowNoSpecular && vLight->lightDef->parms.noSpecular;
 
-	for ( int lightStageNum = 0 ; lightStageNum < lightShader->GetNumStages() ; lightStageNum++ ) {
+	for ( int lightStageNum = 0 ; lightStageNum < numLightStages ; lightStageNum++ ) {
 		const shaderStage_t	*lightStage = lightShader->GetStage( lightStageNum );
 
 		// ignore stages that fail the condition
@@ -765,7 +879,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 
 		inter.lightImage = lightStage->texture.image;
 
-		memcpy( inter.lightProjection, lightProject, sizeof( inter.lightProjection ) );
+		memcpy( inter.lightProjection, srcLightProject, sizeof( inter.lightProjection ) );
 		// now multiply the texgen by the light texture matrix
 		if ( lightStage->texture.hasMatrix ) {
 			RB_GetShaderTextureMatrix( lightRegs, &lightStage->texture, backEnd.lightTextureMatrix );
@@ -788,7 +902,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 		lightColor[3] = lightRegs[ lightStage->color.registers[3] ];
 
 		// go through the individual stages
-		for ( int surfaceStageNum = 0 ; surfaceStageNum < surfaceShader->GetNumStages() ; surfaceStageNum++ ) {
+		for ( int surfaceStageNum = 0 ; surfaceStageNum < numSurfaceStages ; surfaceStageNum++ ) {
 			const shaderStage_t	*surfaceStage = surfaceShader->GetStage( surfaceStageNum );
 
 			switch( surfaceStage->lighting ) {
@@ -802,7 +916,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 						break;
 					}
 					// draw any previous interaction
-					RB_SubmittInteraction( &inter, DrawInteraction );
+					RB_SubmittInteraction( &inter, DrawInteraction, skipDiffuse, skipSpecular, skipBump );
 					inter.diffuseImage = NULL;
 					inter.specularImage = NULL;
 					R_SetDrawInteraction( surfaceStage, surfaceRegs, &inter.bumpImage, inter.bumpMatrix, NULL );
@@ -814,7 +928,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 						break;
 					}
 					if ( inter.diffuseImage ) {
-						RB_SubmittInteraction( &inter, DrawInteraction );
+						RB_SubmittInteraction( &inter, DrawInteraction, skipDiffuse, skipSpecular, skipBump );
 					}
 					R_SetDrawInteraction( surfaceStage, surfaceRegs, &inter.diffuseImage,
 											inter.diffuseMatrix, inter.diffuseColor.ToFloatPtr() );
@@ -831,10 +945,10 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 						break;
 					}
 					if ( inter.specularImage ) {
-						RB_SubmittInteraction( &inter, DrawInteraction );
+						RB_SubmittInteraction( &inter, DrawInteraction, skipDiffuse, skipSpecular, skipBump );
 					}
 // jmarshall - add no specular support(great for fill lighting).
-					if ( !allowNoSpecular || !vLight->lightDef->parms.noSpecular )
+					if ( !lightNoSpecular )
 					{
 						R_SetDrawInteraction( surfaceStage, surfaceRegs, &inter.specularImage,
 												inter.specularMatrix, inter.specularColor.ToFloatPtr() );
@@ -851,7 +965,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void (*DrawInterac
 		}
 
 		// draw the final interaction
-		RB_SubmittInteraction( &inter, DrawInteraction );
+		RB_SubmittInteraction( &inter, DrawInteraction, skipDiffuse, skipSpecular, skipBump );
 	}
 
 	// unhack depth range if needed

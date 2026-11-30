@@ -1066,7 +1066,13 @@ void idAI::Think( void ) {
 		current_yaw += deltaViewAngles.yaw;
 		ideal_yaw = idMath::AngleNormalize180( ideal_yaw + deltaViewAngles.yaw );
 		deltaViewAngles.Zero();
-		viewAxis = idAngles( 0, current_yaw, 0 ).ToMat3();
+		{
+			float sy, cy;
+			idMath::SinCos( DEG2RAD( current_yaw ), sy, cy );
+			viewAxis[ 0 ].Set( cy, sy, 0.0f );
+			viewAxis[ 1 ].Set( -sy, cy, 0.0f );
+			viewAxis[ 2 ].Set( 0.0f, 0.0f, 1.0f );
+		}
 
 		if ( num_cinematics ) {
 			if ( !IsHidden() && torsoAnim.AnimDone( 0 ) ) {

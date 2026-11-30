@@ -36,6 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "framework/FileSystem.h"
 
 // HvG: Debugger support
+extern bool HasGameDebugger( void );
 extern bool updateGameDebugger( idInterpreter *interpreter, idProgram *program, int instructionPointer );
 
 /*
@@ -1012,6 +1013,11 @@ bool idInterpreter::Execute( void ) {
 
 	runaway = 5000000;
 
+	const bool hasDebugger = HasGameDebugger();
+	const bool debugScript = g_debugScript.GetBool();
+	const bool debugAny = hasDebugger || debugScript;
+	statement_t * const statements = gameLocal.program.GetStatements();
+
 	doneProcessing = false;
 	while( !doneProcessing && !threadDying ) {
 		instructionPointer++;
@@ -1021,18 +1027,20 @@ bool idInterpreter::Execute( void ) {
 		}
 
 		// next statement
-		st = &gameLocal.program.GetStatement( instructionPointer );
+		st = &statements[ instructionPointer ];
 
-		if ( !updateGameDebugger( this, &gameLocal.program, instructionPointer )
-			&& g_debugScript.GetBool( ) ) 
-		{
-			static int lastLineNumber = -1;
-			if ( lastLineNumber != gameLocal.program.GetStatement ( instructionPointer ).linenumber ) {				
-				gameLocal.Printf ( "%s (%d)\n", 
-					gameLocal.program.GetFilename ( gameLocal.program.GetStatement ( instructionPointer ).file ),
-					gameLocal.program.GetStatement ( instructionPointer ).linenumber
-					);
-				lastLineNumber = gameLocal.program.GetStatement ( instructionPointer ).linenumber;
+		if ( debugAny ) {
+			if ( !( hasDebugger && updateGameDebugger( this, &gameLocal.program, instructionPointer ) )
+				&& debugScript )
+			{
+				static int lastLineNumber = -1;
+				if ( lastLineNumber != st->linenumber ) {
+					gameLocal.Printf ( "%s (%d)\n",
+						gameLocal.program.GetFilename ( st->file ),
+						st->linenumber
+						);
+					lastLineNumber = st->linenumber;
+				}
 			}
 		}
 

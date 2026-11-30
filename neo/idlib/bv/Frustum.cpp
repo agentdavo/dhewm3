@@ -31,6 +31,12 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "idlib/bv/Frustum.h"
 
+#if defined(__riscv_vector) && defined(__GNUC__) && !defined(__clang__)
+/* Prevent GCC RVV SLP/loop auto-vectorization from turning 2/3/4-float idVec3/idMat3
+ * frustum math into spill-ridden vsetivli churn (188 vsetvli, 55 vector spills). */
+#pragma GCC optimize("no-tree-vectorize")
+#endif
+
 //#define FRUSTUM_DEBUG
 
 /*

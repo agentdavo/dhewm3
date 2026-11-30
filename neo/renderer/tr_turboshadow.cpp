@@ -49,8 +49,9 @@ srfTriangles_t *R_CreateVertexProgramTurboShadowVolume( const idRenderEntityLoca
 	const glIndex_t *indexes;
 	const byte *facing;
 
+	const bool useShadowProjectedCull = r_useShadowProjectedCull.GetBool();
 	R_CalcInteractionFacing( ent, tri, light, cullInfo );
-	if ( r_useShadowProjectedCull.GetBool() ) {
+	if ( useShadowProjectedCull ) {
 		R_CalcInteractionCullBits( ent, tri, light, cullInfo );
 	}
 
@@ -59,7 +60,7 @@ srfTriangles_t *R_CreateVertexProgramTurboShadowVolume( const idRenderEntityLoca
 	facing = cullInfo.facing;
 
 	// if all the triangles are inside the light frustum
-	if ( cullInfo.cullBits == LIGHT_CULL_ALL_FRONT || !r_useShadowProjectedCull.GetBool() ) {
+	if ( cullInfo.cullBits == LIGHT_CULL_ALL_FRONT || !useShadowProjectedCull ) {
 
 		// count the number of shadowing faces
 		for ( i = 0; i < numFaces; i++ ) {
@@ -71,9 +72,10 @@ srfTriangles_t *R_CreateVertexProgramTurboShadowVolume( const idRenderEntityLoca
 
 		// make all triangles that are outside the light frustum "facing", so they won't cast shadows
 		indexes = tri->indexes;
+		const int srcNumIndexes = tri->numIndexes;
 		byte *modifyFacing = cullInfo.facing;
 		const byte *cullBits = cullInfo.cullBits;
-		for ( j = i = 0; i < tri->numIndexes; i += 3, j++ ) {
+		for ( j = i = 0; i < srcNumIndexes; i += 3, j++ ) {
 			if ( !modifyFacing[j] ) {
 				int	i1 = indexes[i+0];
 				int	i2 = indexes[i+1];
@@ -113,7 +115,7 @@ srfTriangles_t *R_CreateVertexProgramTurboShadowVolume( const idRenderEntityLoca
 		int f1 = facing[sil->p1];
 		int f2 = facing[sil->p2];
 
-		if ( !( f1 ^ f2 ) ) {
+		if ( f1 == f2 ) {
 			continue;
 		}
 
@@ -193,16 +195,18 @@ srfTriangles_t *R_CreateTurboShadowVolume( const idRenderEntityLocal *ent,
 	const byte *facing;
 
 	R_CalcInteractionFacing( ent, tri, light, cullInfo );
-	if ( r_useShadowProjectedCull.GetBool() ) {
+	const bool useProjectedCull = r_useShadowProjectedCull.GetBool();
+	if ( useProjectedCull ) {
 		R_CalcInteractionCullBits( ent, tri, light, cullInfo );
 	}
 
-	int numFaces = tri->numIndexes / 3;
+	const int numIndexes = tri->numIndexes;
+	int numFaces = numIndexes / 3;
 	int	numShadowingFaces = 0;
 	facing = cullInfo.facing;
 
 	// if all the triangles are inside the light frustum
-	if ( cullInfo.cullBits == LIGHT_CULL_ALL_FRONT || !r_useShadowProjectedCull.GetBool() ) {
+	if ( cullInfo.cullBits == LIGHT_CULL_ALL_FRONT || !useProjectedCull ) {
 
 		// count the number of shadowing faces
 		for ( i = 0; i < numFaces; i++ ) {
@@ -216,7 +220,7 @@ srfTriangles_t *R_CreateTurboShadowVolume( const idRenderEntityLocal *ent,
 		indexes = tri->indexes;
 		byte *modifyFacing = cullInfo.facing;
 		const byte *cullBits = cullInfo.cullBits;
-		for ( j = i = 0; i < tri->numIndexes; i += 3, j++ ) {
+		for ( j = i = 0; i < numIndexes; i += 3, j++ ) {
 			if ( !modifyFacing[j] ) {
 				int	i1 = indexes[i+0];
 				int	i2 = indexes[i+1];
@@ -250,15 +254,16 @@ srfTriangles_t *R_CreateTurboShadowVolume( const idRenderEntityLocal *ent,
 
 	SIMDProcessor->Memset( vertRemap, -1, tri->numVerts * sizeof( vertRemap[0] ) );
 
-	for ( i = 0, j = 0; i < tri->numIndexes; i += 3, j++ ) {
+	const glIndex_t *silIndexes = tri->silIndexes;
+	for ( i = 0, j = 0; i < numIndexes; i += 3, j++ ) {
 		if ( facing[j] ) {
 			continue;
 		}
 		// this may pull in some vertexes that are outside
 		// the frustum, because they connect to vertexes inside
-		vertRemap[tri->silIndexes[i+0]] = 0;
-		vertRemap[tri->silIndexes[i+1]] = 0;
-		vertRemap[tri->silIndexes[i+2]] = 0;
+		vertRemap[silIndexes[i+0]] = 0;
+		vertRemap[silIndexes[i+1]] = 0;
+		vertRemap[silIndexes[i+2]] = 0;
 	}
 
 	newTri->numVerts = SIMDProcessor->CreateShadowCache( &shadowVerts->xyz, vertRemap, localLightOrigin, tri->verts, tri->numVerts );
@@ -289,7 +294,7 @@ srfTriangles_t *R_CreateTurboShadowVolume( const idRenderEntityLocal *ent,
 		int f1 = facing[sil->p1];
 		int f2 = facing[sil->p2];
 
-		if ( !( f1 ^ f2 ) ) {
+		if ( f1 == f2 ) {
 			continue;
 		}
 

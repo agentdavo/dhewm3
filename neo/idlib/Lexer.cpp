@@ -278,6 +278,49 @@ void idLexer::SetPunctuations( const punctuation_t *p ) {
 	}
 }
 
+// Fast 256-byte ASCII character classification table for tight lexer loops.
+enum {
+	LEX_ALPHA     = 1 << 0, // a-z A-Z _
+	LEX_DIGIT     = 1 << 1, // 0-9
+	LEX_HEX       = 1 << 2, // 0-9 a-f A-F
+	LEX_PATH      = 1 << 3, // / \ : .
+	LEX_DASH      = 1 << 4, // -
+	LEX_QUOTE     = 1 << 5, // " '
+	LEX_PATHSTART = 1 << 6  // / \ .
+};
+
+#define LX_A  (LEX_ALPHA)
+#define LX_AH (LEX_ALPHA | LEX_HEX)
+#define LX_D  (LEX_DIGIT | LEX_HEX)
+#define LX_P  (LEX_PATH)
+#define LX_PS (LEX_PATH | LEX_PATHSTART)
+#define LX_M  (LEX_DASH)
+#define LX_Q  (LEX_QUOTE)
+
+static const unsigned char lexCharTable[256] = {
+	/* 0x00 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	/* 0x10 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	/* 0x20 */ 0, 0, LX_Q, 0, 0, 0, 0, LX_Q, 0, 0, 0, 0, 0, LX_M, LX_PS, LX_PS,
+	/* 0x30 */ LX_D, LX_D, LX_D, LX_D, LX_D, LX_D, LX_D, LX_D, LX_D, LX_D, LX_P, 0, 0, 0, 0, 0,
+	/* 0x40 */ 0, LX_AH, LX_AH, LX_AH, LX_AH, LX_AH, LX_AH, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A,
+	/* 0x50 */ LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, 0, LX_PS, 0, 0, LX_A,
+	/* 0x60 */ 0, LX_AH, LX_AH, LX_AH, LX_AH, LX_AH, LX_AH, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A,
+	/* 0x70 */ LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, LX_A, 0, 0, 0, 0, 0,
+	/* 0x80..0xFF */
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+};
+
+#undef LX_A
+#undef LX_AH
+#undef LX_D
+#undef LX_P
+#undef LX_PS
+#undef LX_M
+#undef LX_Q
+
 /*
 ================
 idLexer::ReadWhiteSpace
@@ -287,62 +330,80 @@ When a newline character is found the scripts line counter is increased.
 ================
 */
 int idLexer::ReadWhiteSpace( void ) {
+	const char *p = idLexer::script_p;
+	int curLine = idLexer::line;
+
 	while(1) {
 		// skip white space
-		while(*idLexer::script_p <= ' ') {
-			if (!*idLexer::script_p) {
+		char ch;
+		while( (ch = *p) <= ' ' ) {
+			if ( !ch ) {
+				idLexer::script_p = p;
+				idLexer::line = curLine;
 				return 0;
 			}
-			if (*idLexer::script_p == '\n') {
-				idLexer::line++;
+			if ( ch == '\n' ) {
+				curLine++;
 			}
-			idLexer::script_p++;
+			p++;
 		}
 		// skip comments
-		if (*idLexer::script_p == '/') {
+		if ( ch == '/' ) {
 			// comments //
-			if (*(idLexer::script_p+1) == '/') {
-				idLexer::script_p++;
+			if ( p[1] == '/' ) {
+				p++;
 				do {
-					idLexer::script_p++;
-					if ( !*idLexer::script_p ) {
+					p++;
+					if ( !*p ) {
+						idLexer::script_p = p;
+						idLexer::line = curLine;
 						return 0;
 					}
 				}
-				while( *idLexer::script_p != '\n' );
-				idLexer::line++;
-				idLexer::script_p++;
-				if ( !*idLexer::script_p ) {
+				while( *p != '\n' );
+				curLine++;
+				p++;
+				if ( !*p ) {
+					idLexer::script_p = p;
+					idLexer::line = curLine;
 					return 0;
 				}
 				continue;
 			}
 			// comments /* */
-			else if (*(idLexer::script_p+1) == '*') {
-				idLexer::script_p++;
+			else if ( p[1] == '*' ) {
+				p++;
 				while( 1 ) {
-					idLexer::script_p++;
-					if ( !*idLexer::script_p ) {
+					p++;
+					if ( !*p ) {
+						idLexer::script_p = p;
+						idLexer::line = curLine;
 						return 0;
 					}
-					if ( *idLexer::script_p == '\n' ) {
-						idLexer::line++;
+					if ( *p == '\n' ) {
+						curLine++;
 					}
-					else if ( *idLexer::script_p == '/' ) {
-						if ( *(idLexer::script_p-1) == '*' ) {
+					else if ( *p == '/' ) {
+						if ( p[-1] == '*' ) {
 							break;
 						}
-						if ( *(idLexer::script_p+1) == '*' ) {
+						if ( p[1] == '*' ) {
+							idLexer::script_p = p;
+							idLexer::line = curLine;
 							idLexer::Warning( "nested comment" );
 						}
 					}
 				}
-				idLexer::script_p++;
-				if ( !*idLexer::script_p ) {
+				p++;
+				if ( !*p ) {
+					idLexer::script_p = p;
+					idLexer::line = curLine;
 					return 0;
 				}
-				idLexer::script_p++;
-				if ( !*idLexer::script_p ) {
+				p++;
+				if ( !*p ) {
+					idLexer::script_p = p;
+					idLexer::line = curLine;
 					return 0;
 				}
 				continue;
@@ -350,6 +411,8 @@ int idLexer::ReadWhiteSpace( void ) {
 		}
 		break;
 	}
+	idLexer::script_p = p;
+	idLexer::line = curLine;
 	return 1;
 }
 
@@ -359,7 +422,7 @@ idLexer::ReadEscapeCharacter
 ================
 */
 int idLexer::ReadEscapeCharacter( char *ch ) {
-	int c, val, i;
+	int c, val;
 
 	// step over the leading '\\'
 	idLexer::script_p++;
@@ -379,7 +442,7 @@ int idLexer::ReadEscapeCharacter( char *ch ) {
 		case 'x':
 		{
 			idLexer::script_p++;
-			for (i = 0, val = 0; ; i++, idLexer::script_p++) {
+			for (val = 0; ; idLexer::script_p++) {
 				c = *idLexer::script_p;
 				if (c >= '0' && c <= '9')
 					c = c - '0';
@@ -404,7 +467,7 @@ int idLexer::ReadEscapeCharacter( char *ch ) {
 			if (*idLexer::script_p < '0' || *idLexer::script_p > '9') {
 				idLexer::Error("unknown escape char");
 			}
-			for (i = 0, val = 0; ; i++, idLexer::script_p++) {
+			for (val = 0; ; idLexer::script_p++) {
 				c = *idLexer::script_p;
 				if (c >= '0' && c <= '9')
 					c = c - '0';
@@ -441,6 +504,7 @@ int idLexer::ReadString( idToken *token, int quote ) {
 	int tmpline;
 	const char *tmpscript_p;
 	char ch;
+	const bool allowEsc = !(idLexer::flags & LEXFL_NOSTRINGESCAPECHARS);
 
 	if ( quote == '\"' ) {
 		token->type = TT_STRING;
@@ -449,20 +513,41 @@ int idLexer::ReadString( idToken *token, int quote ) {
 	}
 
 	// leading quote
-	idLexer::script_p++;
+	const char *p = idLexer::script_p + 1;
 
 	while(1) {
+		// scan bulk plain span before hitting quote, escape, NUL, or newline
+		const char *spanStart = p;
+		for ( ;; ) {
+			char c = *p;
+			if ( c == quote || c == '\0' || c == '\n' || (allowEsc && c == '\\') ) {
+				break;
+			}
+			p++;
+		}
+		if ( p > spanStart ) {
+			int n = (int)(p - spanStart);
+			int oldLen = token->len;
+			int newLen = oldLen + n;
+			token->EnsureAlloced( newLen + 1, oldLen > 0 );
+			memcpy( token->data + oldLen, spanStart, n );
+			token->len = newLen;
+		}
+
 		// if there is an escape character and escape characters are allowed
-		if (*idLexer::script_p == '\\' && !(idLexer::flags & LEXFL_NOSTRINGESCAPECHARS)) {
+		if ( *p == '\\' && allowEsc ) {
+			idLexer::script_p = p;
 			if ( !idLexer::ReadEscapeCharacter( &ch ) ) {
 				return 0;
 			}
+			p = idLexer::script_p;
 			token->AppendDirty( ch );
 		}
 		// if a trailing quote
-		else if (*idLexer::script_p == quote) {
+		else if ( *p == quote ) {
 			// step over the quote
-			idLexer::script_p++;
+			p++;
+			idLexer::script_p = p;
 			// if consecutive strings should not be concatenated
 			if ( (idLexer::flags & LEXFL_NOSTRINGCONCAT) &&
 					(!(idLexer::flags & LEXFL_ALLOWBACKSLASHSTRINGCONCAT) || (quote != '\"')) ) {
@@ -499,18 +584,19 @@ int idLexer::ReadString( idToken *token, int quote ) {
 				break;
 			}
 			// step over the new leading quote
-			idLexer::script_p++;
+			p = idLexer::script_p + 1;
 		}
 		else {
-			if (*idLexer::script_p == '\0') {
+			idLexer::script_p = p;
+			if ( *p == '\0' ) {
 				idLexer::Error( "missing trailing quote" );
 				return 0;
 			}
-			if (*idLexer::script_p == '\n') {
+			if ( *p == '\n' ) {
 				idLexer::Error( "newline inside string" );
 				return 0;
 			}
-			token->AppendDirty( *idLexer::script_p++ );
+			token->AppendDirty( *p++ );
 		}
 	}
 	token->data[token->len] = '\0';
@@ -536,23 +622,31 @@ idLexer::ReadName
 ================
 */
 int idLexer::ReadName( idToken *token ) {
-	char c;
+	const char *start = idLexer::script_p;
+	const char *p = start + 1;
+	unsigned char mask = LEX_ALPHA | LEX_DIGIT;
+	if ( idLexer::flags & LEXFL_ONLYSTRINGS ) {
+		mask |= LEX_DASH;
+	}
+	if ( idLexer::flags & LEXFL_ALLOWPATHNAMES ) {
+		mask |= LEX_PATH;
+	}
 
+	while ( lexCharTable[(unsigned char)*p] & mask ) {
+		p++;
+	}
+
+	idLexer::script_p = p;
+	int n = (int)(p - start);
+	int oldLen = token->len;
+	int newLen = oldLen + n;
+	token->EnsureAlloced( newLen + 1, oldLen > 0 );
+	memcpy( token->data + oldLen, start, n );
+	token->len = newLen;
+	token->data[newLen] = '\0';
 	token->type = TT_NAME;
-	do {
-		token->AppendDirty( *idLexer::script_p++ );
-		c = *idLexer::script_p;
-	} while ((c >= 'a' && c <= 'z') ||
-				(c >= 'A' && c <= 'Z') ||
-				(c >= '0' && c <= '9') ||
-				c == '_' ||
-				// if treating all tokens as strings, don't parse '-' as a seperate token
-				((idLexer::flags & LEXFL_ONLYSTRINGS) && (c == '-')) ||
-				// if special path name characters are allowed
-				((idLexer::flags & LEXFL_ALLOWPATHNAMES) && (c == '/' || c == '\\' || c == ':' || c == '.')) );
-	token->data[token->len] = '\0';
 	//the sub type is the length of the name
-	token->subtype = token->Length();
+	token->subtype = newLen;
 	return 1;
 }
 
@@ -581,56 +675,56 @@ int idLexer::ReadNumber( idToken *token ) {
 	int i;
 	int dot;
 	char c, c2;
+	const char *start = idLexer::script_p;
+	const char *p = start;
 
 	token->type = TT_NUMBER;
 	token->subtype = 0;
 	token->intvalue = 0;
 	token->floatvalue = 0;
 
-	c = *idLexer::script_p;
-	c2 = *(idLexer::script_p + 1);
+	c = p[0];
+	c2 = p[1];
 
 	if ( c == '0' && c2 != '.' ) {
 		// check for a hexadecimal number
 		if ( c2 == 'x' || c2 == 'X' ) {
-			token->AppendDirty( *idLexer::script_p++ );
-			token->AppendDirty( *idLexer::script_p++ );
-			c = *idLexer::script_p;
-			while((c >= '0' && c <= '9') ||
-						(c >= 'a' && c <= 'f') ||
-						(c >= 'A' && c <= 'F')) {
-				token->AppendDirty( c );
-				c = *(++idLexer::script_p);
+			p += 2;
+			while ( lexCharTable[(unsigned char)*p] & LEX_HEX ) {
+				p++;
 			}
 			token->subtype = TT_HEX | TT_INTEGER;
 		}
 		// check for a binary number
 		else if ( c2 == 'b' || c2 == 'B' ) {
-			token->AppendDirty( *idLexer::script_p++ );
-			token->AppendDirty( *idLexer::script_p++ );
-			c = *idLexer::script_p;
-			while( c == '0' || c == '1' ) {
-				token->AppendDirty( c );
-				c = *(++idLexer::script_p);
+			p += 2;
+			while ( *p == '0' || *p == '1' ) {
+				p++;
 			}
 			token->subtype = TT_BINARY | TT_INTEGER;
 		}
 		// its an octal number
 		else {
-			token->AppendDirty( *idLexer::script_p++ );
-			c = *idLexer::script_p;
-			while( c >= '0' && c <= '7' ) {
-				token->AppendDirty( c );
-				c = *(++idLexer::script_p);
+			p++;
+			while ( *p >= '0' && *p <= '7' ) {
+				p++;
 			}
 			token->subtype = TT_OCTAL | TT_INTEGER;
 		}
+		int n = (int)(p - start);
+		int oldLen = token->len;
+		int newLen = oldLen + n;
+		token->EnsureAlloced( newLen + 1, oldLen > 0 );
+		memcpy( token->data + oldLen, start, n );
+		token->len = newLen;
+		idLexer::script_p = p;
+		c = *p;
 	}
 	else {
 		// decimal integer or floating point number or ip address
 		dot = 0;
-		while( 1 ) {
-			if ( c >= '0' && c <= '9' ) {
+		for ( ;; ) {
+			if ( (unsigned char)(c - '0') <= 9u ) {
 			}
 			else if ( c == '.' ) {
 				dot++;
@@ -638,10 +732,9 @@ int idLexer::ReadNumber( idToken *token ) {
 			else {
 				break;
 			}
-			token->AppendDirty( c );
-			c = *(++idLexer::script_p);
+			c = *(++p);
 		}
-		if( c == 'e' && dot == 0) {
+		if ( c == 'e' && dot == 0 ) {
 			//We have scientific notation without a decimal point
 			dot++;
 		}
@@ -650,24 +743,31 @@ int idLexer::ReadNumber( idToken *token ) {
 			token->subtype = TT_DECIMAL | TT_FLOAT;
 			// check for floating point exponent
 			if ( c == 'e' ) {
-				//Append the e so that GetFloatValue code works
-				token->AppendDirty( c );
-				c = *(++idLexer::script_p);
-				if ( c == '-' ) {
-					token->AppendDirty( c );
-					c = *(++idLexer::script_p);
+				c = *(++p);
+				if ( c == '-' || c == '+' ) {
+					c = *(++p);
 				}
-				else if ( c == '+' ) {
-					token->AppendDirty( c );
-					c = *(++idLexer::script_p);
+				while ( (unsigned char)(c - '0') <= 9u ) {
+					c = *(++p);
 				}
-				while( c >= '0' && c <= '9' ) {
-					token->AppendDirty( c );
-					c = *(++idLexer::script_p);
-				}
+				int n = (int)(p - start);
+				int oldLen = token->len;
+				int newLen = oldLen + n;
+				token->EnsureAlloced( newLen + 1, oldLen > 0 );
+				memcpy( token->data + oldLen, start, n );
+				token->len = newLen;
+				idLexer::script_p = p;
 			}
 			// check for floating point exception infinite 1.#INF or indefinite 1.#IND or NaN
 			else if ( c == '#' ) {
+				int n = (int)(p - start);
+				int oldLen = token->len;
+				int newLen = oldLen + n;
+				token->EnsureAlloced( newLen + 1, oldLen > 0 );
+				memcpy( token->data + oldLen, start, n );
+				token->len = newLen;
+				idLexer::script_p = p;
+
 				c2 = 4;
 				if ( CheckString( "INF" ) ) {
 					token->subtype |= TT_INFINITE;
@@ -698,9 +798,26 @@ int idLexer::ReadNumber( idToken *token ) {
 					token->AppendDirty( 0 );	// zero terminate for c_str
 					idLexer::Error( "parsed %s", token->c_str() );
 				}
+				p = idLexer::script_p;
+			}
+			else {
+				int n = (int)(p - start);
+				int oldLen = token->len;
+				int newLen = oldLen + n;
+				token->EnsureAlloced( newLen + 1, oldLen > 0 );
+				memcpy( token->data + oldLen, start, n );
+				token->len = newLen;
+				idLexer::script_p = p;
 			}
 		}
 		else if ( dot > 1 ) {
+			int n = (int)(p - start);
+			int oldLen = token->len;
+			int newLen = oldLen + n;
+			token->EnsureAlloced( newLen + 1, oldLen > 0 );
+			memcpy( token->data + oldLen, start, n );
+			token->len = newLen;
+			idLexer::script_p = p;
 			if ( !( idLexer::flags & LEXFL_ALLOWIPADDRESSES ) ) {
 				idLexer::Error( "more than one dot in number" );
 				return 0;
@@ -712,6 +829,13 @@ int idLexer::ReadNumber( idToken *token ) {
 			token->subtype = TT_IPADDRESS;
 		}
 		else {
+			int n = (int)(p - start);
+			int oldLen = token->len;
+			int newLen = oldLen + n;
+			token->EnsureAlloced( newLen + 1, oldLen > 0 );
+			memcpy( token->data + oldLen, start, n );
+			token->len = newLen;
+			idLexer::script_p = p;
 			token->subtype = TT_DECIMAL | TT_INTEGER;
 		}
 	}
@@ -780,21 +904,20 @@ int idLexer::ReadPunctuation( idToken *token ) {
 	int l, n, i;
 	const char *p;
 	const punctuation_t *punc;
+	const char *sp = idLexer::script_p;
 
 #ifdef PUNCTABLE
-	for (n = idLexer::punctuationtable[(unsigned int)*(idLexer::script_p)]; n >= 0; n = idLexer::nextpunctuation[n])
+	for (n = idLexer::punctuationtable[(unsigned int)*(sp)]; n >= 0; n = idLexer::nextpunctuation[n])
 	{
 		punc = &(idLexer::punctuations[n]);
 #else
-	int i;
-
-	for (i = 0; idLexer::punctuations[i].p; i++) {
-		punc = &idLexer::punctuations[i];
+	for (n = 0; idLexer::punctuations[n].p; n++) {
+		punc = &idLexer::punctuations[n];
 #endif
 		p = punc->p;
 		// check for this punctuation in the script
-		for ( l = 0; p[l] && idLexer::script_p[l]; l++ ) {
-			if ( idLexer::script_p[l] != p[l] ) {
+		for ( l = 0; p[l] && sp[l]; l++ ) {
+			if ( sp[l] != p[l] ) {
 				break;
 			}
 		}
@@ -806,7 +929,7 @@ int idLexer::ReadPunctuation( idToken *token ) {
 			}
 			token->len = l;
 			//
-			idLexer::script_p += l;
+			idLexer::script_p = sp + l;
 			token->type = TT_PUNCTUATION;
 			// sub type is the punctuation id
 			token->subtype = punc->n;
@@ -823,6 +946,7 @@ idLexer::ReadToken
 */
 int idLexer::ReadToken( idToken *token ) {
 	int c;
+	unsigned char cls;
 
 	if ( !loaded ) {
 		idLib::common->Error( "idLexer::ReadToken: no file loaded" );
@@ -860,11 +984,12 @@ int idLexer::ReadToken( idToken *token ) {
 	token->flags = 0;
 
 	c = *idLexer::script_p;
+	cls = lexCharTable[(unsigned char)c];
 
 	// if we're keeping everything as whitespace deliminated strings
 	if ( idLexer::flags & LEXFL_ONLYSTRINGS ) {
 		// if there is a leading quote
-		if ( c == '\"' || c == '\'' ) {
+		if ( cls & LEX_QUOTE ) {
 			if (!idLexer::ReadString( token, c )) {
 				return 0;
 			}
@@ -873,15 +998,15 @@ int idLexer::ReadToken( idToken *token ) {
 		}
 	}
 	// if there is a number
-	else if ( (c >= '0' && c <= '9') ||
-			(c == '.' && (*(idLexer::script_p + 1) >= '0' && *(idLexer::script_p + 1) <= '9')) ) {
+	else if ( (cls & LEX_DIGIT) ||
+			(c == '.' && (lexCharTable[(unsigned char)*(idLexer::script_p + 1)] & LEX_DIGIT)) ) {
 		if ( !idLexer::ReadNumber( token ) ) {
 			return 0;
 		}
 		// if names are allowed to start with a number
 		if ( idLexer::flags & LEXFL_ALLOWNUMBERNAMES ) {
 			c = *idLexer::script_p;
-			if ( (c >= 'a' && c <= 'z') ||	(c >= 'A' && c <= 'Z') || c == '_' ) {
+			if ( lexCharTable[(unsigned char)c] & LEX_ALPHA ) {
 				if ( !idLexer::ReadName( token ) ) {
 					return 0;
 				}
@@ -889,19 +1014,19 @@ int idLexer::ReadToken( idToken *token ) {
 		}
 	}
 	// if there is a leading quote
-	else if ( c == '\"' || c == '\'' ) {
+	else if ( cls & LEX_QUOTE ) {
 		if (!idLexer::ReadString( token, c )) {
 			return 0;
 		}
 	}
 	// if there is a name
-	else if ( (c >= 'a' && c <= 'z') ||	(c >= 'A' && c <= 'Z') || c == '_' ) {
+	else if ( cls & LEX_ALPHA ) {
 		if ( !idLexer::ReadName( token ) ) {
 			return 0;
 		}
 	}
 	// names may also start with a slash when pathnames are allowed
-	else if ( ( idLexer::flags & LEXFL_ALLOWPATHNAMES ) && ( (c == '/' || c == '\\') || c == '.' ) ) {
+	else if ( ( idLexer::flags & LEXFL_ALLOWPATHNAMES ) && ( cls & LEX_PATHSTART ) ) {
 		if ( !idLexer::ReadName( token ) ) {
 			return 0;
 		}

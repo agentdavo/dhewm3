@@ -30,6 +30,11 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "idlib/geometry/Surface_Patch.h"
 
+#if defined(__riscv_vector) && defined(__GNUC__) && !defined(__clang__)
+/* Prevent GCC RVV SLP auto-vectorization of 3-float LerpVert/Subdivide ops (58 vsetvli, 19 spills). */
+#pragma GCC optimize("no-tree-vectorize")
+#endif
+
 /*
 =================
 idSurface_Patch::SetSize

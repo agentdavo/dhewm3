@@ -1,0 +1,28 @@
+From: dOS RISC-V tooling
+Subject: [PATCH] scripts/symlink-install-tree: skip bundle without symlink privilege
+
+On Windows without Developer Mode, os.symlink() fails with WinError 1314 and
+meson setup aborts. The qemu-bundle tree only lets an uninstalled build find
+its data files; when the binary is run with -L <srcdir>/pc-bios it is not
+needed, so warn and continue instead of failing configure.
+
+Build-environment workaround for riscv/tools/qemu/build-qemu-win.sh; not
+intended for upstream as is.
+---
+--- a/scripts/symlink-install-tree.py
++++ b/scripts/symlink-install-tree.py
+@@ -29,6 +29,14 @@
+         os.symlink(source, bundle_dest)
+     except BaseException as e:
+         if not isinstance(e, OSError) or e.errno != errno.EEXIST:
++            if os.name == 'nt' and getattr(e, 'winerror', None) == 1314:
++                # No symlink privilege (Developer Mode off). The bundle only
++                # lets an uninstalled build find its data files; -L <pc-bios>
++                # covers firmware, so warn once and carry on without it.
++                print('warning: no symlink privilege; skipping qemu-bundle '
++                      '(run the build-dir binary with -L <srcdir>/pc-bios)',
++                      file=sys.stderr)
++                sys.exit(0)
+             if os.name == 'nt':
+                 print('Please enable Developer Mode to support soft link '
+                       'without Administrator permission')

@@ -523,6 +523,7 @@ public:
 
 	statement_t									*AllocStatement( void );
 	statement_t									&GetStatement( int index );
+	statement_t									*GetStatements( void ) { return statements.Ptr(); }
 	int											NumStatements( void ) { return statements.Num(); }
 
 	int											GetReturnedInteger( void );

@@ -1,0 +1,93 @@
+From: dOS RISC-V tooling
+Subject: [PATCH] target/riscv: raise RV_VLEN_MAX to 2048
+
+TCG's gvec descriptor limits one operation to 8 << SIMD_MAXSZ_BITS = 2048
+bytes. RVV operations span at most an LMUL=8 register group, 8 * VLEN/8
+bytes, so the model's real ceiling is VLEN = 2048, not 1024. Helpers only
+encode vlenb (<= 256 bytes) in simd_desc maxsz and are unaffected.
+
+- RV_VLEN_MAX 1024 -> 2048 (env.vreg doubles to 8 KiB).
+- cpu/vector vmstate 3 -> 4: the vreg array size changed, so older
+  migration streams/snapshots are rejected instead of misparsed.
+- Whole-register loads/stores (vl<nf>re*/vs<nf>r) above 1024 bytes go
+  through the existing helper instead of the inline expansion: at
+  VLEN=2048 a vs8r.v inlines 256 guest memory accesses, exceeds the 64 KiB
+  per-TB host code limit and aborts in tb_gen_code() on
+  "assertion failed: (max_insns > 1)". Code generation for VLEN <= 1024
+  is unchanged.
+- Correct the vext_max_elems() comment that derived 1024 from simd_desc.
+
+Tested with riscv/dos/tests/vlen (plain rv64gcv, VLMAX/LMUL1-8 arithmetic
+at e8-e64, full-group masks, vrgather/vrgatherei16, slides, reductions,
+vcompress, vl8re32/vmv8r/vs8r): PASS at VLEN 128, 256, 512, 1024, 2048.
+
+Applies to QEMU 11.1.1.
+---
+--- a/target/riscv/cpu.h
++++ b/target/riscv/cpu.h
+@@ -186,7 +186,13 @@
+ #include "tcg/pmp.h"
+ #endif
+ 
+-#define RV_VLEN_MAX 1024
++/*
++ * Largest VLEN (bits) TCG can model. The limit comes from simd_desc: a gvec
++ * operation spans at most 8 << SIMD_MAXSZ_BITS = 2048 bytes, and an LMUL=8
++ * register group is 8 * VLEN / 8 bytes, so VLEN <= 2048. Raising this further
++ * needs a wider SIMD_MAXSZ_BITS in tcg-gvec-desc.h.
++ */
++#define RV_VLEN_MAX 2048
+ #define RV_MAX_MHPMEVENTS 32
+ #define RV_MAX_MHPMCOUNTERS 32
+ 
+--- a/target/riscv/machine.c
++++ b/target/riscv/machine.c
+@@ -143,8 +143,9 @@
+ 
+ static const VMStateDescription vmstate_vector = {
+     .name = "cpu/vector",
+-    .version_id = 3,
+-    .minimum_version_id = 3,
++    /* v4: env.vreg grew with RV_VLEN_MAX 1024 -> 2048. */
++    .version_id = 4,
++    .minimum_version_id = 4,
+     .needed = vector_needed,
+     .fields = (const VMStateField[]) {
+         VMSTATE_UINT64_ARRAY(env.vreg, RISCVCPU, 32 * RV_VLEN_MAX / 64),
+--- a/target/riscv/tcg/vector_helper.c
++++ b/target/riscv/tcg/vector_helper.c
+@@ -136,8 +136,8 @@
+ static inline uint32_t vext_max_elems(uint32_t desc, uint32_t log2_esz)
+ {
+     /*
+-     * As simd_desc support at most 2048 bytes, the max vlen is 1024 bits.
+-     * so vlen in bytes (vlenb) is encoded as maxsz.
++     * vlen in bytes (vlenb) is encoded as maxsz. simd_desc supports at
++     * most 2048 bytes, which covers vlenb up to RV_VLEN_MAX / 8 = 256.
+      */
+     uint32_t vlenb = simd_maxsz(desc);
+ 
+--- a/target/riscv/tcg/insn_trans/trans_rvv.c.inc
++++ b/target/riscv/tcg/insn_trans/trans_rvv.c.inc
+@@ -1190,12 +1190,19 @@
+      * Update vstart with the number of processed elements.
+      * Use the helper function if either:
+      * - vstart is not 0.
++     * - the group is larger than LDST_WHOLE_INLINE_MAX bytes. Each 8-byte
++     *   step inlines a full guest memory access, and at VLEN=2048 an
++     *   nf=8 group (2048 bytes, 256 accesses) overflows the 64 KiB
++     *   per-TB host code limit on its own, tripping the max_insns > 1
++     *   assertion in tb_gen_code(). 1024 bytes is the largest group
++     *   possible at VLEN <= 1024, so code generation there is unchanged.
+      */
++#define LDST_WHOLE_INLINE_MAX 1024
+ 
+-    bool use_helper_fn = !s->vstart_eq_zero;
++    uint32_t size = s->cfg_ptr->vlenb * nf;
++    bool use_helper_fn = !s->vstart_eq_zero || size > LDST_WHOLE_INLINE_MAX;
+ 
+     if (!use_helper_fn) {
+-        uint32_t size = s->cfg_ptr->vlenb * nf;
+         TCGv_i64 t8 = tcg_temp_new_i64();
+         MemOp atomicity = MO_ATOM_NONE;
+         if (log2_esz == 0) {

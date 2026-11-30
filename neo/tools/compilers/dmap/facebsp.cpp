@@ -188,6 +188,8 @@ int SelectSplitPlaneNum( node_t *node, bspface_t *list ) {
 	bspface_t	*check;
 	bspface_t	*bestSplit;
 	int			splits, facing, front, back;
+	(void)front;
+	(void)back;
 	int			side;
 	idPlane		*mapPlane;
 	int			value, bestValue;

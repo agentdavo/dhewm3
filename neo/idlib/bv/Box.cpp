@@ -30,6 +30,11 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "idlib/bv/Box.h"
 
+#if defined(__riscv_vector) && defined(__GNUC__) && !defined(__clang__)
+/* Prevent GCC RVV auto-vectorization of 3-float idVec3/idMat3 ops (35 vsetvli, 10 spills). */
+#pragma GCC optimize("no-tree-vectorize")
+#endif
+
 idBox box_zero( vec3_zero, vec3_zero, mat3_identity );
 
 /*

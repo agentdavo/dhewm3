@@ -1437,9 +1437,13 @@ sysEvent_t Sys_GetEvent() {
 					res.evValue = ev.text.text[0];
 					if ( ev.text.text[1] != '\0' ) {
 	#if SDL_VERSION_ATLEAST(3, 0, 0)
-						// yes, it's ok if this is not 0-terminated, the code generating
-						// events from s handles that
-						strncpy(s, ev.text.text, sizeof(s));
+						// The event reader supports a full buffer without a terminator.
+						size_t length = 0;
+						while ( length < sizeof(s) && ev.text.text[length] != '\0' ) {
+							++length;
+						}
+						memcpy( s, ev.text.text, length );
+						memset( s + length, 0, sizeof(s) - length );
 	#else // SDL2
 						memcpy( s, ev.text.text, SDL_TEXTINPUTEVENT_TEXT_SIZE );
 						s[SDL_TEXTINPUTEVENT_TEXT_SIZE] = '\0';

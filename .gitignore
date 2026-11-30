@@ -14,3 +14,49 @@
 /.vs*
 
 /neo/CMakeSettings.json
+
+# locally-built QEMU 11 (for -cpu rva23s64); not part of the source tree
+/qemu-11.0.1/
+# bare-metal RISC-V build artifacts (top-level and per-subproject build dirs)
+/riscv/build/
+/riscv/**/build/
+!/riscv/tools/build/
+*.img
+*.ppm
+/riscv/third_party/gl4es/
+
+# game assets (copyrighted) staged for the disk image, not source
+base/*.pk4
+*:Zone.Identifier
+
+# raw reference specs
+/gles2.txt
+/riscv/third_party/miniaudio/miniaudio.h
+/riscv/third_party/sdl3/
+# stamped rv64 ELF payloads (build artifacts; regenerate with: cmake --build build-rv --target dist)
+/riscv/build/dist/
+
+# Headless frame-capture artifacts (host-side screendump outputs + serial logs)
+/riscv/shots/
+/riscv/shots_verify/
+/riscv/screendump_frame.png
+/riscv/screendump_serial.log
+/riscv/menu_capture_serial.log
+/riscv/multishot_serial.log
+/riscv/capture_*.png
+/riscv/shots_walk
+/riscv/shots_survey360
+/riscv/shots_survey
+/riscv/shots_reception2
+/riscv/shots_reception
+/riscv/shots_lightunity
+/riscv/shots_hero2
+/riscv/shots_hero
+/riscv/shots_gamma
+/riscv/shots_cullfix
+/riscv/shots_hero_final
+
+# Optional repository-local compiler and QEMU installations
+/riscv/third_party/qemu/
+riscv/third_party/qemu-dl/qemu-11.1.1.tar.xz
+riscv/third_party/qemu-dl/qemu-11.1.1.tar.xz.sig

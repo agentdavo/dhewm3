@@ -1166,7 +1166,7 @@ idAASLocal::FindNearestGoal
 ============
 */
 bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 origin, const idVec3 &target, int travelFlags, aasObstacle_t *obstacles, int numObstacles, idAASCallback &callback ) const {
-	int i, j, k, badTravelFlags, nextAreaNum, bestAreaNum;
+	int j, k, badTravelFlags, nextAreaNum, bestAreaNum;
 	unsigned short t, bestTravelTime;
 	idRoutingUpdate *updateListStart, *updateListEnd, *curUpdate, *nextUpdate;
 	idReachability *reach;
@@ -1230,7 +1230,7 @@ bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 ori
 			continue;
 		}
 
-		for ( i = 0, reach = file->GetArea( curUpdate->areaNum ).reach; reach; reach = reach->next, i++ ) {
+		for ( reach = file->GetArea( curUpdate->areaNum ).reach; reach; reach = reach->next ) {
 
 			// if the reachability uses an undesired travel type
 			if ( reach->travelType & badTravelFlags ) {

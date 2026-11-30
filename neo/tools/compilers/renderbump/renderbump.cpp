@@ -523,6 +523,7 @@ static bool SampleHighMesh( const renderBump_t *rb,
 	int		block[3];
 	float	maxDist;
 	int		c_hits;
+	(void)c_hits;
 	int		i;
 	idVec3	normal;
 

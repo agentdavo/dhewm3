@@ -33,6 +33,11 @@ If you have questions concerning this license or the applicable additional terms
 #include "idlib/math/Quat.h"
 #include "idlib/math/Rotation.h"
 #include "idlib/Str.h"
+
+#if defined(__riscv_vector) && defined(__GNUC__) && !defined(__clang__)
+/* Prevent GCC RVV auto-vectorization of small-matrix ops (288 vsetvli, 93 spills). */
+#pragma GCC optimize("no-tree-vectorize")
+#endif
 #include "framework/Common.h"
 
 #include "idlib/math/Matrix.h"

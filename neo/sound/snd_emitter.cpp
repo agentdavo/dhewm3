@@ -1195,6 +1195,7 @@ void idSlowChannel::GenerateSlowChannel( FracTime& playPos, int sampleCount44k, 
 	idSoundWorldLocal *sw = static_cast<idSoundWorldLocal*>( soundSystemLocal.GetPlayingSoundWorld() );
 	float in[MIXBUFFER_SAMPLES+3], out[MIXBUFFER_SAMPLES+3], *src, *spline, slowmoSpeed;
 	int i, neededSamples, zeroedPos, count = 0;
+	(void)count;
 
 	src = in + 2;
 	spline = out + 2;

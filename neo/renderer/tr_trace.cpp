@@ -45,6 +45,9 @@ localTrace_t R_LocalTrace( const idVec3 &start, const idVec3 &end, const float r
 	idPlane		planes[4];
 	localTrace_t	hit;
 	int			c_testEdges, c_testPlanes, c_intersect;
+	(void)c_testEdges;
+	(void)c_testPlanes;
+	(void)c_intersect;
 	idVec3		startDir;
 	byte		totalOr;
 	float		radiusSqr;

@@ -168,6 +168,7 @@ void ListSounds_f( const idCmdArgs &args ) {
 	int totalSamples = 0;
 	int totalMemory = 0;
 	int totalPCMMemory = 0;
+	(void)totalPCMMemory;
 	for( i = 0; i < soundSystemLocal.soundCache->GetNumObjects(); i++ ) {
 		const idSoundSample *sample = soundSystemLocal.soundCache->GetObject(i);
 		if ( !sample ) {
@@ -315,10 +316,22 @@ restart the sound thread
 ===============
 */
 void SoundSystemRestart_f( const idCmdArgs &args ) {
+#ifdef BAREMETAL
+	common->Printf( "bm s_restart: SetMute(true)\n" );
+	soundSystem->SetMute( true );
+	common->Printf( "bm s_restart: ShutdownHW\n" );
+	soundSystemLocal.ShutdownHW();
+	common->Printf( "bm s_restart: InitHW\n" );
+	soundSystemLocal.InitHW();
+	common->Printf( "bm s_restart: SetMute(false)\n" );
+	soundSystem->SetMute( false );
+	common->Printf( "bm s_restart: done\n" );
+#else
 	soundSystem->SetMute( true );
 	soundSystemLocal.ShutdownHW();
 	soundSystemLocal.InitHW();
 	soundSystem->SetMute( false );
+#endif
 }
 
 // DG: make this function callable from idSessionLocal::Frame() without having to

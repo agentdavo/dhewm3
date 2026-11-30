@@ -478,47 +478,49 @@ void idEvent::ServiceEvents( void ) {
 
 		// copy the data into the local args array and set up pointers
 		ev = event->eventdef;
-		formatspec = ev->GetArgFormat();
 		numargs = ev->GetNumArgs();
-		for( i = 0; i < numargs; i++ ) {
-			offset = ev->GetArgOffset( i );
+		if ( numargs ) {
+			formatspec = ev->GetArgFormat();
 			data = event->data;
-			switch( formatspec[ i ] ) {
-			case D_EVENT_FLOAT :
-			case D_EVENT_INTEGER :
-				args[ i ] = *reinterpret_cast<int *>( &data[ offset ] );
-				break;
+			for( i = 0; i < numargs; i++ ) {
+				offset = ev->GetArgOffset( i );
+				switch( formatspec[ i ] ) {
+				case D_EVENT_FLOAT :
+				case D_EVENT_INTEGER :
+					args[ i ] = *reinterpret_cast<int *>( &data[ offset ] );
+					break;
 
-			case D_EVENT_VECTOR :
-				*reinterpret_cast<idVec3 **>( &args[ i ] ) = reinterpret_cast<idVec3 *>( &data[ offset ] );
-				break;
+				case D_EVENT_VECTOR :
+					*reinterpret_cast<idVec3 **>( &args[ i ] ) = reinterpret_cast<idVec3 *>( &data[ offset ] );
+					break;
 
-			case D_EVENT_STRING :
-				*reinterpret_cast<const char **>( &args[ i ] ) = reinterpret_cast<const char *>( &data[ offset ] );
-				break;
+				case D_EVENT_STRING :
+					*reinterpret_cast<const char **>( &args[ i ] ) = reinterpret_cast<const char *>( &data[ offset ] );
+					break;
 
-			case D_EVENT_ENTITY :
-			case D_EVENT_ENTITY_NULL :
-				*reinterpret_cast<idEntity **>( &args[ i ] ) = reinterpret_cast< idEntityPtr<idEntity> * >( &data[ offset ] )->GetEntity();
-				break;
+				case D_EVENT_ENTITY :
+				case D_EVENT_ENTITY_NULL :
+					*reinterpret_cast<idEntity **>( &args[ i ] ) = reinterpret_cast< idEntityPtr<idEntity> * >( &data[ offset ] )->GetEntity();
+					break;
 
-			case D_EVENT_TRACE :
-				tracePtr = reinterpret_cast<trace_t **>( &args[ i ] );
-				if ( *reinterpret_cast<bool *>( &data[ offset ] ) ) {
-					*tracePtr = reinterpret_cast<trace_t *>( &data[ offset + sizeof( bool ) ] );
+				case D_EVENT_TRACE :
+					tracePtr = reinterpret_cast<trace_t **>( &args[ i ] );
+					if ( *reinterpret_cast<bool *>( &data[ offset ] ) ) {
+						*tracePtr = reinterpret_cast<trace_t *>( &data[ offset + sizeof( bool ) ] );
 
-					if ( ( *tracePtr )->c.material != NULL ) {
-						// look up the material name to get the material pointer
-						materialName = reinterpret_cast<const char *>( &data[ offset + sizeof( bool ) + sizeof( trace_t ) ] );
-						( *tracePtr )->c.material = declManager->FindMaterial( materialName, true );
+						if ( ( *tracePtr )->c.material != NULL ) {
+							// look up the material name to get the material pointer
+							materialName = reinterpret_cast<const char *>( &data[ offset + sizeof( bool ) + sizeof( trace_t ) ] );
+							( *tracePtr )->c.material = declManager->FindMaterial( materialName, true );
+						}
+					} else {
+						*tracePtr = NULL;
 					}
-				} else {
-					*tracePtr = NULL;
-				}
-				break;
+					break;
 
-			default:
-				gameLocal.Error( "idEvent::ServiceEvents : Invalid arg format '%s' string for '%s' event.", formatspec, ev->GetName() );
+				default:
+					gameLocal.Error( "idEvent::ServiceEvents : Invalid arg format '%s' string for '%s' event.", formatspec, ev->GetName() );
+				}
 			}
 		}
 

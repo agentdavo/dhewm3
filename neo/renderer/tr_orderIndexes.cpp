@@ -99,6 +99,7 @@ void R_OrderIndexes( int numIndexes, glIndex_t *indexes ) {
 	int			numVerts;
 	int			v1, v2;
 	int			c_starts;
+	(void)c_starts;
 	//int			c_cost;
 
 	if ( !r_orderIndexes.GetBool() ) {

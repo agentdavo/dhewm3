@@ -109,6 +109,7 @@ bool R_PreciseCullSurface( const drawSurf_t *drawSurf, idBounds &ndcBounds ) {
 	idPlane clip, eye;
 	int i, j;
 	unsigned int pointOr;
+	(void)pointOr;
 	unsigned int pointAnd;
 	idVec3 localView;
 	idFixedWinding w;

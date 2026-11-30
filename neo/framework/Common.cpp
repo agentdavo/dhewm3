@@ -63,6 +63,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "GameCallbacks_local.h"
 #include "Session_local.h" // DG: For FT_IsDemo/isDemo() hack
 
+#ifndef BM_DEMOFLOW
+#define BM_DEMOFLOW 0
+#endif
+
 #define	MAX_PRINT_MSG_SIZE	4096
 #define MAX_WARNING_LIST	256
 
@@ -230,6 +234,9 @@ private:
 	void						UnloadGameDLL( void );
 	void						PrintLoadingMessage( const char *msg );
 	void						FilterLangList( idStrList* list, idStr lang );
+#ifdef BAREMETAL
+	void						PumpBareMetalAsync( void );
+#endif
 
 	bool						com_fullyInitialized;
 	bool						com_refreshOnPrint;		// update the screen every print for dmap
@@ -1037,6 +1044,13 @@ bool idCommonLocal::AddStartupCommands( void ) {
 		if ( idStr::Icmpn( com_consoleLines[i].Argv(0), "set", 3 ) ) {
 			added = true;
 		}
+#ifdef BAREMETAL
+		Printf( "bm startup command[%d]: %s", i, com_consoleLines[i].Argv(0) );
+		for ( int j = 1; j < com_consoleLines[i].Argc(); j++ ) {
+			Printf( " %s", com_consoleLines[i].Argv(j) );
+		}
+		Printf( "\n" );
+#endif
 		// directly as tokenized so nothing gets screwed
 		cmdSystem->BufferCommandArgs( CMD_EXEC_APPEND, com_consoleLines[i] );
 	}
@@ -1483,6 +1497,28 @@ Com_ExecMachineSpecs_f
 void OSX_GetVideoCard( int& outVendorId, int& outDeviceId );
 bool OSX_GetCPUIdentification( int& cpuId, bool& oldArchitecture );
 #endif
+#ifdef BAREMETAL
+// Debugger-controlled startup comparison; normal boots retain source quality.
+extern "C" { int bm_texture_boot_dds = 0; }
+static void Com_ApplyBareMetalTextureQuality() {
+	const char *disabled[] = {
+		"image_useCompression", "image_usePrecompressedTextures",
+		"image_useNormalCompression", "image_ignoreHighQuality",
+		"image_downSize", "image_downSizeSpecular", "image_downSizeBump",
+		"image_forceDownSize", "image_useAllFormats", "image_colorMipLevels"
+	};
+	for ( unsigned i = 0; i < sizeof(disabled) / sizeof(disabled[0]); ++i ) {
+		cvarSystem->SetCVarInteger( disabled[i], 0 );
+	}
+	cvarSystem->SetCVarInteger( "image_lodbias", 0 );
+	cvarSystem->SetCVarString( "image_filter", "GL_LINEAR_MIPMAP_LINEAR" );
+	if ( bm_texture_boot_dds ) {
+		cvarSystem->SetCVarInteger( "image_usePrecompressedTextures", 1 );
+		cvarSystem->SetCVarInteger( "image_useNormalCompression", 2 );
+	}
+}
+#endif
+
 void Com_ExecMachineSpec_f( const idCmdArgs &args ) {
 	// DG: add an optional "nores" argument for "don't change the resolution" (r_mode)
 	bool nores = args.Argc() > 1 && idStr::Icmp( args.Argv(1), "nores" ) == 0;
@@ -1574,6 +1610,9 @@ void Com_ExecMachineSpec_f( const idCmdArgs &args ) {
 		cvarSystem->SetCVarInteger( "r_multiSamples", 0, CVAR_ARCHIVE );
 	}
 
+#ifdef BAREMETAL
+	Com_ApplyBareMetalTextureQuality();
+#endif
 	cvarSystem->SetCVarBool( "com_purgeAll", false, CVAR_ARCHIVE );
 	cvarSystem->SetCVarBool( "r_forceLoadImages", false, CVAR_ARCHIVE );
 
@@ -2496,6 +2535,12 @@ void idCommonLocal::Frame( void ) {
 		Com_UpdateTicNumber();
 		int ticNumAtStart = com_ticNumber;
 
+		static int demoflow_cf = 0;
+		int demoflow_n = demoflow_cf++;
+		if ( BM_DEMOFLOW ) {
+			Sys_Printf( "[demoflow] Com::Frame %d enter\n", demoflow_n );
+		}
+
 		// pump all the events
 		Sys_GenerateEvents();
 
@@ -2521,6 +2566,9 @@ void idCommonLocal::Frame( void ) {
 		D3::ImGuiHooks::NewFrame();
 
 		Com_UpdateFrameTime(); // DG: put updating com_frameTime into a function
+#ifdef BAREMETAL
+		PumpBareMetalAsync();
+#endif
 
 		idAsyncNetwork::RunFrame();
 
@@ -2530,9 +2578,15 @@ void idCommonLocal::Frame( void ) {
 				session->UpdateScreen( false );
 			}
 		} else {
+			if ( BM_DEMOFLOW ) {
+				Sys_Printf( "[demoflow] Com::Frame %d -> session->Frame() (game tick)\n", demoflow_n );
+			}
 			session->Frame();
 
 			// normal, in-sequence screen update
+			if ( BM_DEMOFLOW ) {
+				Sys_Printf( "[demoflow] Com::Frame %d -> UpdateScreen() (render)\n", demoflow_n );
+			}
 			session->UpdateScreen( false );
 		}
 
@@ -2592,6 +2646,9 @@ void idCommonLocal::GUIFrame( bool execCmd, bool network ) {
 	Sys_GenerateEvents();
 	eventLoop->RunEventLoop( execCmd );	// and execute any commands
 	Com_UpdateFrameTime(); // DG: put updating com_frameTime into a function
+#ifdef BAREMETAL
+	PumpBareMetalAsync();
+#endif
 	if ( network ) {
 		idAsyncNetwork::RunFrame();
 	}
@@ -2633,6 +2690,38 @@ void idCommonLocal::Async( void ) {
 
 	Sys_LeaveCriticalSection();
 }
+
+#ifdef BAREMETAL
+extern "C" bool Sys_BareMetalAsyncThreadIsReal( void );
+
+/*
+=================
+idCommonLocal::PumpBareMetalAsync
+
+dOS folds async sound into the main loop until Sys_CreateThread gets a real
+hart-backed AsyncThread. The fallback is still useful if no secondary hart is
+available or the SBI HSM start path is disabled by firmware.
+=================
+*/
+void idCommonLocal::PumpBareMetalAsync( void ) {
+	static double nextAsyncTime = 0.0;
+
+	if ( !runAsyncThread || Sys_BareMetalAsyncThreadIsReal() ) {
+		nextAsyncTime = 0.0;
+		return;
+	}
+
+	double now = Sys_MillisecondsPrecise();
+	if ( nextAsyncTime == 0.0 || now - nextAsyncTime > 250.0 ) {
+		nextAsyncTime = now;
+	}
+
+	for ( int pumped = 0; pumped < 4 && now + 0.1 >= nextAsyncTime; pumped++ ) {
+		Async();
+		nextAsyncTime += com_preciseFrameLengthMS;
+	}
+}
+#endif
 
 /*
 =================
@@ -3265,11 +3354,29 @@ void idCommonLocal::InitGame( void ) {
 	}
 
 	idCmdArgs args;
+#if defined(BAREMETAL) && !defined(BM_MACHINE_SPEC)
+#define BM_MACHINE_SPEC 0   /* fallback: Low preset (cheapest for software raster) */
+#endif
 	if ( sysDetect ) {
+#ifdef BAREMETAL
+		// dОС: the renderer is the softgles2 software rasteriser. Pin the quality
+		// preset to BM_MACHINE_SPEC (default 0=Low: downsized/compressed images)
+		// rather than trusting detection, which would classify the (large) heap as
+		// Ultra. "nores" keeps r_mode at its BAREMETAL default so r_customWidth/
+		// Height win. Ultra requests anisotropic filtering and enables soft
+		// particles, which use the depth capture path in the software renderer.
+		com_machineSpec.SetInteger( BM_MACHINE_SPEC );
+		idCmdArgs specArgs( "execMachineSpec nores", false );
+		Com_ExecMachineSpec_f( specArgs );
+#else
 		SetMachineSpec();
 		Com_ExecMachineSpec_f( args );
+#endif
 	}
 
+#ifdef BAREMETAL
+	Com_ApplyBareMetalTextureQuality();
+#endif
 	// initialize the renderSystem data structures, but don't start OpenGL yet
 	renderSystem->Init();
 
@@ -3304,6 +3411,13 @@ void idCommonLocal::InitGame( void ) {
 
 	// re-override anything from the config files with command line args
 	StartupVariable( NULL, false );
+#ifdef BAREMETAL
+	Com_ApplyBareMetalTextureQuality();
+	Printf( "bm texture quality: RGB8/RGBA8 compression=%d precompressed=%d downsize=%d\n",
+		cvarSystem->GetCVarInteger("image_useCompression"),
+		cvarSystem->GetCVarInteger("image_usePrecompressedTextures"),
+		cvarSystem->GetCVarInteger("image_downSize") );
+#endif
 
 	// if any archived cvars are modified after this, we will trigger a writing of the config file
 	cvarSystem->ClearModifiedFlags( CVAR_ARCHIVE );
@@ -3354,16 +3468,39 @@ void idCommonLocal::InitGame( void ) {
 	// init the session
 	session->Init();
 
+#ifdef BAREMETAL
+	Printf( "bm InitGame: session->Init returned, sysDetect=%d\n", sysDetect ? 1 : 0 );
+#endif
+
 	// have to do this twice.. first one sets the correct r_mode for the renderer init
 	// this time around the backend is all setup correct.. a bit fugly but do not want
 	// to mess with all the gl init at this point.. an old vid card will never qualify for
 	if ( sysDetect ) {
+#ifdef BAREMETAL
+		// dОС: re-pin BM_MACHINE_SPEC + r_mode here too — this second pass runs
+		// after autoexec.cfg and the command-line +set overrides, so it is the
+		// deciding one; without it detection would re-classify the large heap as
+		// Ultra. See the matching patch above.
+		com_machineSpec.SetInteger( BM_MACHINE_SPEC );
+		idCmdArgs specArgs( "execMachineSpec nores", false );
+		Com_ExecMachineSpec_f( specArgs );
+#else
 		SetMachineSpec();
 		Com_ExecMachineSpec_f( args );
+#endif
+#ifdef BAREMETAL
+		Printf( "bm InitGame: execMachineSpec done, before s_restart\n" );
+#endif
 		cvarSystem->SetCVarInteger( "s_numberOfSpeakers", 6 );
 		cmdSystem->BufferCommandText( CMD_EXEC_NOW, "s_restart\n" );
 		cmdSystem->ExecuteCommandBuffer();
+#ifdef BAREMETAL
+		Printf( "bm InitGame: s_restart done\n" );
+#endif
 	}
+#ifdef BAREMETAL
+	Printf( "bm InitGame: returning to Init()\n" );
+#endif
 }
 
 /*

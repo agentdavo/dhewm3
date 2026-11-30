@@ -716,6 +716,11 @@ ID_INLINE int idMath::ILog2( float f ) {
 }
 
 ID_INLINE int idMath::ILog2( int i ) {
+#if defined(__riscv_zbb)
+	if ( i > 0 ) {
+		return 31 - __builtin_clz( (unsigned int)i );
+	}
+#endif
 	return ILog2( (float)i );
 }
 
@@ -724,6 +729,11 @@ ID_INLINE int idMath::BitsForFloat( float f ) {
 }
 
 ID_INLINE int idMath::BitsForInteger( int i ) {
+#if defined(__riscv_zbb)
+	if ( i > 0 ) {
+		return 32 - __builtin_clz( (unsigned int)i );
+	}
+#endif
 	return ILog2( (float)i ) + 1;
 }
 
@@ -740,6 +750,11 @@ ID_INLINE int idMath::FloorPowerOfTwo( int x ) {
 }
 
 ID_INLINE int idMath::CeilPowerOfTwo( int x ) {
+#if defined(__riscv_zbb)
+	if ( x > 1 && x <= 0x40000000 ) {
+		return 1 << ( 32 - __builtin_clz( (unsigned int)( x - 1 ) ) );
+	}
+#endif
 	x--;
 	x |= x >> 1;
 	x |= x >> 2;
@@ -755,11 +770,15 @@ ID_INLINE bool idMath::IsPowerOfTwo( int x ) {
 }
 
 ID_INLINE int idMath::BitCount( int x ) {
+#if defined(__riscv_zbb)
+	return __builtin_popcount( (unsigned int)x );
+#else
 	x -= ( ( x >> 1 ) & 0x55555555 );
 	x = ( ( ( x >> 2 ) & 0x33333333 ) + ( x & 0x33333333 ) );
 	x = ( ( ( x >> 4 ) + x ) & 0x0f0f0f0f );
 	x += ( x >> 8 );
 	return ( ( x + ( x >> 16 ) ) & 0x0000003f );
+#endif
 }
 
 ID_INLINE int idMath::BitReverse( int x ) {
@@ -776,9 +795,13 @@ ID_INLINE int idMath::Abs( int x ) {
 }
 
 ID_INLINE float idMath::Fabs( float f ) {
+#if defined(__riscv_flen)
+	return __builtin_fabsf( f );
+#else
 	int tmp = *reinterpret_cast<int *>( &f );
 	tmp &= 0x7FFFFFFF;
 	return *reinterpret_cast<float *>( &tmp );
+#endif
 }
 
 ID_INLINE float idMath::Floor( float f ) {

@@ -1196,13 +1196,14 @@ idEntity::UpdateModelTransform
 void idEntity::UpdateModelTransform( void ) {
 	idVec3 origin;
 	idMat3 axis;
+	idPhysics *phys = GetPhysics();
 
 	if ( GetPhysicsToVisualTransform( origin, axis ) ) {
-		renderEntity.axis = axis * GetPhysics()->GetAxis();
-		renderEntity.origin = GetPhysics()->GetOrigin() + origin * renderEntity.axis;
+		renderEntity.axis = axis * phys->GetAxis();
+		renderEntity.origin = phys->GetOrigin() + origin * renderEntity.axis;
 	} else {
-		renderEntity.axis = GetPhysics()->GetAxis();
-		renderEntity.origin = GetPhysics()->GetOrigin();
+		renderEntity.axis = phys->GetAxis();
+		renderEntity.origin = phys->GetOrigin();
 	}
 }
 
@@ -1215,10 +1216,12 @@ void idEntity::UpdateModel( void ) {
 	UpdateModelTransform();
 
 	// check if the entity has an MD5 model
-	idAnimator *animator = GetAnimator();
-	if ( animator && animator->ModelHandle() ) {
-		// set the callback to update the joints
-		renderEntity.callback = idEntity::ModelCallback;
+	if ( renderEntity.callback != idEntity::ModelCallback ) {
+		idAnimator *animator = GetAnimator();
+		if ( animator && animator->ModelHandle() ) {
+			// set the callback to update the joints
+			renderEntity.callback = idEntity::ModelCallback;
+		}
 	}
 
 	// set to invalid number to force an update the next time the PVS areas are retrieved
@@ -2556,6 +2559,73 @@ bool idEntity::RunPhysics( void ) {
 
 	startTime = gameLocal.previousTime;
 	endTime = gameLocal.time;
+
+	// Fast path for solo entities (no team slaves — >95% of physics entities).
+	if ( !teamChain ) {
+		idPhysics *phys = physics;
+		if ( !phys ) {
+			return true;
+		}
+
+		gameLocal.push.InitSavingPushedEntityPositions();
+
+		const bool disableClip = !fl.solidForTeam;
+		if ( disableClip ) {
+			phys->DisableClip();
+		}
+		phys->SaveState();
+
+		const int deltaTime = endTime - startTime;
+		moved = phys->Evaluate( deltaTime, endTime );
+		blockingEntity = phys->GetBlockingEntity();
+		if ( blockingEntity ) {
+			if ( disableClip ) {
+				phys->EnableClip();
+			}
+			phys->UpdateTime( endTime );
+			gameLocal.push.RestorePushedEntityPositions();
+			if ( gameLocal.isClient ) {
+				return false;
+			}
+			Signal( SIG_BLOCKED );
+			ProcessEvent( &EV_TeamBlocked, this, blockingEntity );
+			ProcessEvent( &EV_PartBlocked, blockingEntity );
+			return false;
+		}
+
+		if ( moved || fl.forcePhysicsUpdate ) {
+			UpdateFromPhysics( false );
+		}
+
+		if ( UpdateAnimationControllers() ) {
+			BecomeActive( TH_ANIMATE );
+		}
+
+		if ( disableClip ) {
+			phys->EnableClip();
+		}
+
+		const int numPushed = gameLocal.push.GetNumPushedEntities();
+		for ( i = 0; i < numPushed; i++ ) {
+			idEntity *ent = gameLocal.push.GetPushedEntity( i );
+			ent->physics->SetPushed( deltaTime );
+		}
+
+		if ( gameLocal.isClient ) {
+			return true;
+		}
+
+		reachedTime = phys->GetLinearEndTime();
+		if ( startTime < reachedTime && endTime >= reachedTime ) {
+			ProcessEvent( &EV_ReachedPos );
+		}
+		reachedTime = phys->GetAngularEndTime();
+		if ( startTime < reachedTime && endTime >= reachedTime ) {
+			ProcessEvent( &EV_ReachedAng );
+		}
+
+		return true;
+	}
 
 	gameLocal.push.InitSavingPushedEntityPositions();
 	blockedPart = NULL;
@@ -4977,7 +5047,9 @@ void idAnimatedEntity::Think( void ) {
 	RunPhysics();
 	UpdateAnimation();
 	Present();
-	UpdateDamageEffects();
+	if ( damageEffects ) {
+		UpdateDamageEffects();
+	}
 }
 
 /*
@@ -5249,6 +5321,10 @@ idAnimatedEntity::UpdateDamageEffects
 */
 void idAnimatedEntity::UpdateDamageEffects( void ) {
 	damageEffect_t	*de, **prev;
+
+	if ( !this->damageEffects ) {
+		return;
+	}
 
 	// free any that have timed out
 	prev = &this->damageEffects;

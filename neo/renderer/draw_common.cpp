@@ -31,6 +31,91 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/tr_local.h"
 
+#if defined(BAREMETAL) && GL_INDEX_TYPE == GL_UNSIGNED_INT
+#include <stddef.h>
+#include <stdint.h>
+#include "softgles2/include/bm_depth_fill.h"
+#include "softgles2/include/sgl_native_depth.h"
+
+#if defined(BAREMETAL_NO_GL4ES)
+idCVar bm_direct_depth_fill( "bm_direct_depth_fill", "1", CVAR_RENDERER | CVAR_BOOL,
+	"Submit opaque untextured depth-fill draws directly to SoftGLES2. Default on for BAREMETAL_NO_GL4ES." );
+#else
+idCVar bm_direct_depth_fill( "bm_direct_depth_fill", "0", CVAR_RENDERER | CVAR_BOOL,
+	"Submit opaque untextured depth-fill draws directly to SoftGLES2. Rejected draws and every other pass stay on gl4es. Default off." );
+#endif
+
+extern "C" {
+uint64_t bm_depth_fill_attempts;
+uint64_t bm_depth_fill_accepted;
+uint64_t bm_depth_fill_ineligible;
+uint64_t bm_depth_fill_vertex_reject;
+uint64_t bm_depth_fill_prepare_reject;
+uint64_t bm_depth_fill_draw_reject;
+uint64_t bm_depth_fill_ineligible_bits;
+}
+
+static int bmDirectDepthThisView;
+
+extern "C" int bm_prepare_depth_fill( sgl_native_depth_program **program, float mvp[16] );
+extern "C" const void *bm_stock_vertex_bytes( unsigned int vbo, size_t offset, size_t bytes );
+
+struct bmDepthFillJob {
+	const srfTriangles_t *tri;
+	const vertCache_t *cache;
+	int indexCount;
+};
+
+static void BM_AccountDepthFill( const srfTriangles_t *tri ) {
+	backEnd.pc.c_drawElements++;
+	backEnd.pc.c_drawIndexes += tri->numIndexes;
+	backEnd.pc.c_drawVertexes += tri->numVerts;
+	if ( tri->ambientSurface != NULL ) {
+		if ( tri->indexes == tri->ambientSurface->indexes ) {
+			backEnd.pc.c_drawRefIndexes += tri->numIndexes;
+		}
+		if ( tri->verts == tri->ambientSurface->verts ) {
+			backEnd.pc.c_drawRefVertexes += tri->numVerts;
+		}
+	}
+}
+
+extern "C" int BM_DepthFillTry( void *user ) {
+	const bmDepthFillJob *job = static_cast<const bmDepthFillJob *>( user );
+	const vertCache_t *cache = job->cache;
+	sgl_native_depth_packet packet;
+	memset( &packet, 0, sizeof( packet ) );
+	packet.vertex_bytes = static_cast<size_t>( cache->size );
+	packet.vertices = cache->vbo ?
+		bm_stock_vertex_bytes( cache->vbo, static_cast<size_t>( cache->offset ), packet.vertex_bytes ) :
+		static_cast<const unsigned char *>( cache->virtMem ) + cache->offset;
+	if ( !packet.vertices ) {
+		++bm_depth_fill_vertex_reject;
+		return 0;
+	}
+	packet.stride = sizeof( idDrawVert );
+	packet.xyz = offsetof( idDrawVert, xyz );
+	packet.vertex_count = job->tri->numVerts;
+	packet.indices = job->tri->indexes;
+	packet.index_bytes = static_cast<size_t>( job->indexCount ) * sizeof( *job->tri->indexes );
+	packet.index_count = job->indexCount;
+	sgl_native_depth_program *program = NULL;
+	if ( !bm_prepare_depth_fill( &program, packet.mvp ) || !program ) {
+		++bm_depth_fill_prepare_reject;
+		return 0;
+	}
+	if ( !sgl_native_depth_draw( program, &packet ) ) {
+		++bm_depth_fill_draw_reject;
+		return 0;
+	}
+	return 1;
+}
+
+extern "C" void BM_DepthFillGl4es( void *user ) {
+	RB_DrawElementsWithCounters( static_cast<const srfTriangles_t *>( user ) );
+}
+#endif
+
 extern idCVar r_useCarmacksReverse;
 extern idCVar r_useStencilOpSeparate;
 
@@ -40,40 +125,17 @@ RB_BakeTextureMatrixIntoTexgen
 =====================
 */
 void RB_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float *textureMatrix ) {
-	float	genMatrix[16];
-	float	final[16];
+	(void)textureMatrix;
+	const float *b = backEnd.lightTextureMatrix;
+	const float b0 = b[0], b1 = b[1], b4 = b[4], b5 = b[5], b12 = b[12], b13 = b[13];
 
-	genMatrix[0] = lightProject[0][0];
-	genMatrix[4] = lightProject[0][1];
-	genMatrix[8] = lightProject[0][2];
-	genMatrix[12] = lightProject[0][3];
-
-	genMatrix[1] = lightProject[1][0];
-	genMatrix[5] = lightProject[1][1];
-	genMatrix[9] = lightProject[1][2];
-	genMatrix[13] = lightProject[1][3];
-
-	genMatrix[2] = 0;
-	genMatrix[6] = 0;
-	genMatrix[10] = 0;
-	genMatrix[14] = 0;
-
-	genMatrix[3] = lightProject[2][0];
-	genMatrix[7] = lightProject[2][1];
-	genMatrix[11] = lightProject[2][2];
-	genMatrix[15] = lightProject[2][3];
-
-	myGlMultMatrix( genMatrix, backEnd.lightTextureMatrix, final );
-
-	lightProject[0][0] = final[0];
-	lightProject[0][1] = final[4];
-	lightProject[0][2] = final[8];
-	lightProject[0][3] = final[12];
-
-	lightProject[1][0] = final[1];
-	lightProject[1][1] = final[5];
-	lightProject[1][2] = final[9];
-	lightProject[1][3] = final[13];
+	for ( int i = 0; i < 4; i++ ) {
+		const float p0 = lightProject[0][i];
+		const float p1 = lightProject[1][i];
+		const float p2 = lightProject[2][i];
+		lightProject[0][i] = p0 * b0 + p1 * b4 + p2 * b12;
+		lightProject[1][i] = p0 * b1 + p1 * b5 + p2 * b13;
+	}
 }
 
 /*
@@ -346,6 +408,12 @@ FILL DEPTH BUFFER
 */
 
 
+static int RB_DepthFillColorMask( void );	// defined below, next to RB_STD_FillDepthBuffer
+static bool rbDepthFillSolidBlackSet = false;
+static int  rbDepthFillColorMask = 0;
+static float rbDepthFillOffsetFactor = 0.0f;
+static float rbDepthFillOffsetUnits = 0.0f;
+
 /*
 ==================
 RB_T_FillDepthBuffer
@@ -398,25 +466,27 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 	regs = surf->shaderRegisters;
 
 	// if all stages of a material have been conditioned off, don't do anything
-	for ( stage = 0; stage < shader->GetNumStages() ; stage++ ) {
+	const int numStages = shader->GetNumStages();
+	for ( stage = 0; stage < numStages ; stage++ ) {
 		pStage = shader->GetStage(stage);
 		// check the stage enable condition
 		if ( regs[ pStage->conditionRegister ] != 0 ) {
 			break;
 		}
 	}
-	if ( stage == shader->GetNumStages() ) {
+	if ( stage == numStages ) {
 		return;
 	}
 
 	// set polygon offset if necessary
 	if ( shader->TestMaterialFlag(MF_POLYGONOFFSET) ) {
 		qglEnable( GL_POLYGON_OFFSET_FILL );
-		qglPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * shader->GetPolygonOffset() );
+		qglPolygonOffset( rbDepthFillOffsetFactor, rbDepthFillOffsetUnits * shader->GetPolygonOffset() );
 	}
 
 	// subviews will just down-modulate the color buffer by overbright
-	if ( shader->GetSort() == SS_SUBVIEW ) {
+	const bool isSubview = ( shader->GetSort() == SS_SUBVIEW );
+	if ( isSubview ) {
 		GL_State( GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_LESS );
 		color[0] =
 		color[1] =
@@ -432,7 +502,6 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 
 	idDrawVert *ac = (idDrawVert *)vertexCache.Position( tri->ambientCache );
 	qglVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), ac->xyz.ToFloatPtr() );
-	qglTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), reinterpret_cast<void *>(&ac->st) );
 
 	bool drawSolid = false;
 
@@ -446,6 +515,7 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 		// draw a normal opaque surface
 		bool	didDraw = false;
 
+		qglTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), reinterpret_cast<void *>(&ac->st) );
 		qglEnable( GL_ALPHA_TEST );
 		// perforated surfaces may have multiple alpha tested stages
 		for ( stage = 0; stage < shader->GetNumStages() ; stage++ ) {
@@ -472,6 +542,7 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 				continue;
 			}
 			qglColor4fv( color );
+			rbDepthFillSolidBlackSet = false;
 
 			qglAlphaFunc( GL_GREATER, regs[ pStage->alphaTestRegister ] );
 
@@ -494,11 +565,66 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 
 	// draw the entire surface solid
 	if ( drawSolid ) {
-		qglColor4fv( color );
-		globalImages->whiteImage->Bind();
+		if ( isSubview ) {
+			qglColor4fv( color );
+			rbDepthFillSolidBlackSet = false;
+		} else if ( !rbDepthFillSolidBlackSet ) {
+			qglColor4fv( color );
+			rbDepthFillSolidBlackSet = true;
+		}
+		if ( !backEnd.viewDef->numClipPlanes ) {
+			// Multiplying color by whiteImage (1,1,1,1) is a no-op; disabling
+			// GL_TEXTURE_2D lets gl4es use the untextured position-only FPE
+			// shader and skips texcoord fetch/interpolation for depth-fill verts.
+			if ( backEnd.glState.tmu[0].textureType != TT_DISABLED ) {
+				globalImages->BindNull();
+			}
+		} else {
+			qglTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), reinterpret_cast<void *>(&ac->st) );
+			globalImages->whiteImage->Bind();
+		}
 
 		// draw it
+#if defined(BAREMETAL) && GL_INDEX_TYPE == GL_UNSIGNED_INT
+		{
+			const vertCache_t *cache = tri->ambientCache;
+			bm_depth_fill_facts facts;
+			memset( &facts, 0, sizeof( facts ) );
+			facts.enabled = bmDirectDepthThisView;
+			facts.solid = 1;
+			facts.clip_planes = backEnd.viewDef->numClipPlanes;
+			facts.subview = isSubview;
+			facts.index_vbo = r_useIndexBuffers.GetBool();
+			facts.vertex_count = tri->numVerts;
+			facts.index_count = r_singleTriangle.GetBool() ? 3 : tri->numIndexes;
+			facts.has_indices = tri->indexes != NULL;
+			facts.has_vertices = cache && cache->tag != TAG_FREE && !cache->indexBuffer &&
+				cache->offset >= 0 && cache->size > 0 && ( cache->vbo || cache->virtMem ) &&
+				static_cast<size_t>( tri->numVerts ) <= static_cast<size_t>( cache->size ) / sizeof( idDrawVert );
+			if ( facts.enabled ) {
+				++bm_depth_fill_attempts;
+				uint64_t bits = 0;
+				if ( facts.clip_planes ) bits |= 1;
+				if ( facts.subview ) bits |= 2;
+				if ( facts.index_vbo ) bits |= 4;
+				if ( !facts.has_vertices ) bits |= 8;
+				if ( !facts.has_indices ) bits |= 16;
+				if ( facts.vertex_count <= 0 || facts.index_count < 3 || ( facts.index_count % 3 ) != 0 )
+					bits |= 32;
+				if ( bits ) {
+					++bm_depth_fill_ineligible;
+					bm_depth_fill_ineligible_bits = bits;
+				}
+			}
+			bmDepthFillJob job = { tri, cache, facts.index_count };
+			if ( bm_depth_fill_dispatch( &facts, BM_DepthFillTry, &job, BM_DepthFillGl4es, const_cast<srfTriangles_t *>( tri ) ) ) {
+				++bm_depth_fill_accepted;
+				BM_AccountDepthFill( tri );
+			}
+		}
+#else
 		RB_DrawElementsWithCounters( tri );
+#endif
 	}
 
 
@@ -507,13 +633,61 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 		qglDisable( GL_POLYGON_OFFSET_FILL );
 	}
 
-	// reset blending
-	if ( shader->GetSort() == SS_SUBVIEW ) {
-		GL_State( GLS_DEPTHFUNC_LESS );
+	// reset blending. The subview branch above turned color writes back on, so
+	// restore the pass-wide mask here or every surface after a subview would
+	// keep shading.
+	if ( isSubview ) {
+		GL_State( GLS_DEPTHFUNC_LESS | rbDepthFillColorMask );
 	}
 
 }
 
+
+/*
+=====================
+RB_DepthFillColorMask
+
+The depth-fill pass exists to lay down Z, but it also paints the world black --
+and RB_SetBuffer has already cleared the whole color buffer to black this frame,
+so those color writes are redundant. Masking them lets a software rasteriser drop
+the fragment shader for the entire pass (softgles2 gates on color_mask == 0 and
+skips both the varying gather and the shader dispatch, while still resolving
+coverage, early-Z and the depth write). Alpha-tested surfaces are unaffected:
+gl4es compiles the alpha test into a `discard`, and the fast path is gated on the
+shader having no discard, so they keep shading.
+
+Returns the GLS_* mask bits to add, or 0 to keep the original behaviour.
+
+This is only safe when the frame really did clear to *black*, because the light
+passes blend additively onto whatever the fill pass leaves behind -- with
+r_clear 1 (purple) the world would come out tinted.
+=====================
+*/
+static int RB_DepthFillColorMask( void ) {
+	if ( !r_useDepthOnlyFill.GetBool() ) {
+		return 0;
+	}
+	// A subview renders inside a rectangular scissor but has a non-rectangular
+	// silhouette; the main view's black fill is what erases the leakage outside
+	// it. Keep color writes whenever clip planes are in play.
+	if ( backEnd.viewDef->numClipPlanes ) {
+		return 0;
+	}
+	// r_showOverDraw clears to white and wants to see the fill pass's writes.
+	if ( r_showOverDraw.GetBool() ) {
+		return 0;
+	}
+	// Mirror RB_SetBuffer's own branch order to decide the actual clear color.
+	float c[3];
+	if ( sscanf( r_clear.GetString(), "%f %f %f", &c[0], &c[1], &c[2] ) == 3 ) {
+		if ( c[0] != 0.0f || c[1] != 0.0f || c[2] != 0.0f ) {
+			return 0;
+		}
+	} else if ( r_clear.GetInteger() != 2 ) {
+		return 0;	// 1 = purple, 0 = no clear at all
+	}
+	return GLS_COLORMASK | GLS_ALPHAMASK;
+}
 
 void RB_SetProgramEnvironment( bool isPostProcess ); // so RB_STD_FillDepthBuffer() can use it
 
@@ -545,9 +719,12 @@ void RB_STD_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	qglEnableClientState( GL_TEXTURE_COORD_ARRAY );
 
 	// decal surfaces may enable polygon offset
-	qglPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() );
+	rbDepthFillOffsetFactor = r_offsetFactor.GetFloat();
+	rbDepthFillOffsetUnits = r_offsetUnits.GetFloat();
+	qglPolygonOffset( rbDepthFillOffsetFactor, rbDepthFillOffsetUnits );
 
-	GL_State( GLS_DEPTHFUNC_LESS );
+	rbDepthFillColorMask = RB_DepthFillColorMask();
+	GL_State( GLS_DEPTHFUNC_LESS | rbDepthFillColorMask );
 
 	// Enable stencil test if we are going to be using it for shadows.
 	// If we didn't do this, it would be legal behavior to get z fighting
@@ -555,6 +732,10 @@ void RB_STD_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	qglEnable( GL_STENCIL_TEST );
 	qglStencilFunc( GL_ALWAYS, 1, 255 );
 
+	rbDepthFillSolidBlackSet = false;
+#if defined(BAREMETAL) && GL_INDEX_TYPE == GL_UNSIGNED_INT
+	bmDirectDepthThisView = bm_direct_depth_fill.GetBool();
+#endif
 	RB_RenderDrawSurfListWithFunction( drawSurfs, numDrawSurfs, RB_T_FillDepthBuffer );
 
 	// Make the early depth pass available to shaders. #3877
@@ -740,6 +921,18 @@ void RB_SetProgramEnvironmentSpace( void ) {
 	qglProgramEnvParameter4fvARB( GL_VERTEX_PROGRAM_ARB, 8, parm );
 }
 
+struct rbShaderPassCfg_t {
+	bool  useScissor;
+	bool  skipNewAmbient;
+	bool  envSpaceDirty;
+	int   vpX1;
+	int   vpY1;
+	float offsetFactor;
+	float offsetUnits;
+};
+
+static rbShaderPassCfg_t rbShaderPassCfg;
+
 /*
 ==================
 RB_STD_T_RenderShaderPasses
@@ -766,18 +959,22 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		return;
 	}
 
+	const viewEntity_t *space = surf->space;
+
 	// change the matrix if needed
-	if ( surf->space != backEnd.currentSpace ) {
-		qglLoadMatrixf( surf->space->modelViewMatrix );
-		backEnd.currentSpace = surf->space;
-		RB_SetProgramEnvironmentSpace();
+	if ( space != backEnd.currentSpace ) {
+		qglLoadMatrixf( space->modelViewMatrix );
+		backEnd.currentSpace = space;
+		// Defer RB_SetProgramEnvironmentSpace() until a stage actually uses an
+		// ARB vertex program (newStage, soft_particle, or TG_REFLECT_CUBE).
+		rbShaderPassCfg.envSpaceDirty = true;
 	}
 
 	// change the scissor if needed
-	if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( surf->scissorRect ) ) {
+	if ( rbShaderPassCfg.useScissor && !backEnd.currentScissor.Equals( surf->scissorRect ) ) {
 		backEnd.currentScissor = surf->scissorRect;
-		qglScissor( backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-			backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
+		qglScissor( rbShaderPassCfg.vpX1 + backEnd.currentScissor.x1,
+			rbShaderPassCfg.vpY1 + backEnd.currentScissor.y1,
 			backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
 			backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
 	}
@@ -802,25 +999,27 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 	GL_Cull( shader->GetCullType() );
 
 	// set polygon offset if necessary
-	if ( shader->TestMaterialFlag(MF_POLYGONOFFSET) ) {
+	const bool hasPolyOffset = shader->TestMaterialFlag(MF_POLYGONOFFSET);
+	if ( hasPolyOffset ) {
 		qglEnable( GL_POLYGON_OFFSET_FILL );
-		qglPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * shader->GetPolygonOffset() );
+		qglPolygonOffset( rbShaderPassCfg.offsetFactor, rbShaderPassCfg.offsetUnits * shader->GetPolygonOffset() );
 	}
 
-	if ( surf->space->weaponDepthHack ) {
+	if ( space->weaponDepthHack ) {
 		RB_EnterWeaponDepthHack();
 	}
 
-	if ( surf->space->modelDepthHack != 0.0f && !soft_particle ) // #3878 soft particles don't want modelDepthHack, which is
+	if ( space->modelDepthHack != 0.0f && !soft_particle ) // #3878 soft particles don't want modelDepthHack, which is
 	{                                                            // an older way to slightly "soften" particles
-		RB_EnterModelDepthHack( surf->space->modelDepthHack );
+		RB_EnterModelDepthHack( space->modelDepthHack );
 	}
 
 	idDrawVert *ac = (idDrawVert *)vertexCache.Position( tri->ambientCache );
 	qglVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), ac->xyz.ToFloatPtr() );
 	qglTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), reinterpret_cast<void *>(&ac->st) );
 
-	for ( stage = 0; stage < shader->GetNumStages() ; stage++ ) {
+	const int numStages = shader->GetNumStages();
+	for ( stage = 0; stage < numStages ; stage++ ) {
 		pStage = shader->GetStage(stage);
 
 		// check the enable condition
@@ -854,8 +1053,12 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 			if ( tr.backEndRenderer != BE_ARB2 ) {
 				continue;
 			}
-			if ( r_skipNewAmbient.GetBool() ) {
+			if ( rbShaderPassCfg.skipNewAmbient ) {
 				continue;
+			}
+			if ( rbShaderPassCfg.envSpaceDirty ) {
+				rbShaderPassCfg.envSpaceDirty = false;
+				RB_SetProgramEnvironmentSpace();
 			}
 			qglColorPointer( 4, GL_UNSIGNED_BYTE, sizeof( idDrawVert ), (void *)&ac->color );
 			qglVertexAttribPointerARB( 9, 3, GL_FLOAT, false, sizeof( idDrawVert ), ac->tangents[0].ToFloatPtr() );
@@ -928,8 +1131,12 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 				 && surf->particle_radius > 0.0f 
 				 && ( src_blend == GLS_SRCBLEND_ONE || src_blend == GLS_SRCBLEND_SRC_ALPHA ) 
 				 && tr.backEndRenderer == BE_ARB2
-				 && !r_skipNewAmbient.GetBool() )
+				 && !rbShaderPassCfg.skipNewAmbient )
 		{
+			if ( rbShaderPassCfg.envSpaceDirty ) {
+				rbShaderPassCfg.envSpaceDirty = false;
+				RB_SetProgramEnvironmentSpace();
+			}
 			// SteveL #3878. Particles are automatically softened by the engine, unless they have shader programs of 
 			// their own (i.e. are "newstages" handled above). This section comes after the newstage part so that if a
 			// designer has specified their own shader programs, those will be used instead of the soft particle program.
@@ -1123,6 +1330,7 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		}
 
 		// select the vertex color source
+		bool usedColorStage1 = false;
 		if ( pStage->vertexColor == SVC_IGNORE ) {
 			qglColor4fv( color );
 		} else {
@@ -1142,6 +1350,7 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 			// for vertex color and modulated color, we need to enable a second
 			// texture stage
 			if ( color[0] != 1 || color[1] != 1 || color[2] != 1 || color[3] != 1 ) {
+				usedColorStage1 = true;
 				GL_SelectTexture( 1 );
 
 				globalImages->whiteImage->Bind();
@@ -1173,6 +1382,11 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		// set the state
 		GL_State( pStage->drawStateBits );
 
+		if ( rbShaderPassCfg.envSpaceDirty && pStage->texture.texgen == TG_REFLECT_CUBE && tr.backEndRenderer == BE_ARB2 ) {
+			rbShaderPassCfg.envSpaceDirty = false;
+			RB_SetProgramEnvironmentSpace();
+		}
+
 		RB_PrepareStageTexturing( pStage, surf, ac );
 
 		// draw it
@@ -1183,19 +1397,21 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		if ( pStage->vertexColor != SVC_IGNORE ) {
 			qglDisableClientState( GL_COLOR_ARRAY );
 
-			GL_SelectTexture( 1 );
-			GL_TexEnv( GL_MODULATE );
-			globalImages->BindNull();
-			GL_SelectTexture( 0 );
+			if ( usedColorStage1 ) {
+				GL_SelectTexture( 1 );
+				GL_TexEnv( GL_MODULATE );
+				globalImages->BindNull();
+				GL_SelectTexture( 0 );
+			}
 			GL_TexEnv( GL_MODULATE );
 		}
 	}
 
 	// reset polygon offset
-	if ( shader->TestMaterialFlag(MF_POLYGONOFFSET) ) {
+	if ( hasPolyOffset ) {
 		qglDisable( GL_POLYGON_OFFSET_FILL );
 	}
-	if ( surf->space->weaponDepthHack || ( !soft_particle && surf->space->modelDepthHack != 0.0f ) ) // #3878 soft particles
+	if ( space->weaponDepthHack || ( !soft_particle && space->modelDepthHack != 0.0f ) ) // #3878 soft particles
 	{
 		RB_LeaveDepthHack();
 	}
@@ -1243,6 +1459,14 @@ int RB_STD_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 
 	RB_SetProgramEnvironment( isPostProcess );
 
+	rbShaderPassCfg.useScissor = r_useScissor.GetBool();
+	rbShaderPassCfg.skipNewAmbient = r_skipNewAmbient.GetBool();
+	rbShaderPassCfg.envSpaceDirty = true;
+	rbShaderPassCfg.vpX1 = backEnd.viewDef->viewport.x1;
+	rbShaderPassCfg.vpY1 = backEnd.viewDef->viewport.y1;
+	rbShaderPassCfg.offsetFactor = r_offsetFactor.GetFloat();
+	rbShaderPassCfg.offsetUnits = r_offsetUnits.GetFloat();
+
 	// we don't use RB_RenderDrawSurfListWithFunction()
 	// because we want to defer the matrix load because many
 	// surfaces won't draw any ambient passes
@@ -1283,6 +1507,22 @@ BACK END RENDERING OF STENCIL SHADOWS
 ==============================================================================
 */
 
+static bool  rbShadowBoundsValid = false;
+static float rbShadowZMin = 0.0f;
+static float rbShadowZMax = 1.0f;
+static int   rbShadowStencilMode = -1;
+
+struct rbShadowPassCfg_t {
+	bool useShadowVertexProgram;
+	int  useExternalShadows;
+	bool useDepthBoundsTest;
+	int  showShadows;
+	bool useStencilOpSeparate;
+	bool useCarmacksReverse;
+};
+
+static rbShadowPassCfg_t rbShadowPassCfg;
+
 /*
 =====================
 RB_T_Shadow
@@ -1294,7 +1534,7 @@ static void RB_T_Shadow( const drawSurf_t *surf ) {
 	const srfTriangles_t	*tri;
 
 	// set the light position if we are using a vertex program to project the rear surfaces
-	if ( tr.backEndRendererHasVertexPrograms && r_useShadowVertexProgram.GetBool()
+	if ( rbShadowPassCfg.useShadowVertexProgram
 		&& surf->space != backEnd.currentSpace ) {
 		idVec4 localLight;
 
@@ -1315,18 +1555,18 @@ static void RB_T_Shadow( const drawSurf_t *surf ) {
 	int	numIndexes;
 	bool external = false;
 
-	if ( !r_useExternalShadows.GetInteger() ) {
+	if ( !rbShadowPassCfg.useExternalShadows ) {
 		numIndexes = tri->numIndexes;
-	} else if ( r_useExternalShadows.GetInteger() == 2 ) { // force to no caps for testing
+	} else if ( rbShadowPassCfg.useExternalShadows == 2 ) { // force to no caps for testing
 		numIndexes = tri->numShadowIndexesNoCaps;
 	} else if ( !(surf->dsFlags & DSF_VIEW_INSIDE_SHADOW) ) {
 		// if we aren't inside the shadow projection, no caps are ever needed needed
 		numIndexes = tri->numShadowIndexesNoCaps;
 		external = true;
-	} else if ( !backEnd.vLight->viewInsideLight && !(surf->geo->shadowCapPlaneBits & SHADOW_CAP_INFINITE) ) {
+	} else if ( !backEnd.vLight->viewInsideLight && !(tri->shadowCapPlaneBits & SHADOW_CAP_INFINITE) ) {
 		// if we are inside the shadow projection, but outside the light, and drawing
 		// a non-infinite shadow, we can skip some caps
-		if ( backEnd.vLight->viewSeesShadowPlaneBits & surf->geo->shadowCapPlaneBits ) {
+		if ( backEnd.vLight->viewSeesShadowPlaneBits & tri->shadowCapPlaneBits ) {
 			// we can see through a rear cap, so we need to draw it, but we can skip the
 			// caps on the actual surface
 			numIndexes = tri->numShadowIndexesNoFrontCaps;
@@ -1341,13 +1581,18 @@ static void RB_T_Shadow( const drawSurf_t *surf ) {
 	}
 
 	// set depth bounds
-	if( glConfig.depthBoundsTestAvailable && r_useDepthBoundsTest.GetBool() ) {
-		qglDepthBoundsEXT( surf->scissorRect.zmin, surf->scissorRect.zmax );
+	if( rbShadowPassCfg.useDepthBoundsTest ) {
+		if ( !rbShadowBoundsValid || rbShadowZMin != surf->scissorRect.zmin || rbShadowZMax != surf->scissorRect.zmax ) {
+			rbShadowBoundsValid = true;
+			rbShadowZMin = surf->scissorRect.zmin;
+			rbShadowZMax = surf->scissorRect.zmax;
+			qglDepthBoundsEXT( rbShadowZMin, rbShadowZMax );
+		}
 	}
 
 	// debug visualization
-	if ( r_showShadows.GetInteger() ) {
-		if ( r_showShadows.GetInteger() == 3 ) {
+	if ( rbShadowPassCfg.showShadows ) {
+		if ( rbShadowPassCfg.showShadows == 3 ) {
 			if ( external ) {
 				qglColor3f( 0.1/backEnd.overBright, 1/backEnd.overBright, 0.1/backEnd.overBright );
 			} else {
@@ -1356,7 +1601,7 @@ static void RB_T_Shadow( const drawSurf_t *surf ) {
 			}
 		} else {
 			// draw different color for turboshadows
-			if ( surf->geo->shadowCapPlaneBits & SHADOW_CAP_INFINITE ) {
+			if ( tri->shadowCapPlaneBits & SHADOW_CAP_INFINITE ) {
 				if ( numIndexes == tri->numIndexes ) {
 					qglColor3f( 1/backEnd.overBright, 0.1/backEnd.overBright, 0.1/backEnd.overBright );
 				} else {
@@ -1385,8 +1630,8 @@ static void RB_T_Shadow( const drawSurf_t *surf ) {
 
 	// DG: that bloody patent on depth-fail stencil shadows has finally expired on 2019-10-13,
 	//     so use them (see https://patents.google.com/patent/US6384822B1/en for expiration status)
-	bool useStencilOpSeperate = r_useStencilOpSeparate.GetBool() && qglStencilOpSeparate != NULL;
-	if( !r_useCarmacksReverse.GetBool() ) {
+	const bool useStencilOpSeperate = rbShadowPassCfg.useStencilOpSeparate;
+	if( !rbShadowPassCfg.useCarmacksReverse ) {
 		if( useStencilOpSeperate ) {
 			// not using z-fail, but using qglStencilOpSeparate()
 			GLenum firstFace = backEnd.viewDef->isMirror ? GL_FRONT : GL_BACK;
@@ -1395,13 +1640,13 @@ static void RB_T_Shadow( const drawSurf_t *surf ) {
 			if ( !external ) {
 				qglStencilOpSeparate( firstFace, GL_KEEP, tr.stencilDecr, tr.stencilDecr );
 				qglStencilOpSeparate( secondFace, GL_KEEP, tr.stencilIncr, tr.stencilIncr );
-				RB_DrawShadowElementsWithCounters( tri, numIndexes );
+				RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 			}
 
 			qglStencilOpSeparate( firstFace, GL_KEEP, GL_KEEP, tr.stencilIncr );
 			qglStencilOpSeparate( secondFace, GL_KEEP, GL_KEEP, tr.stencilDecr );
 
-			RB_DrawShadowElementsWithCounters( tri, numIndexes );
+			RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 
 		} else { // DG: this is the original code:
 			// patent-free work around
@@ -1410,35 +1655,39 @@ static void RB_T_Shadow( const drawSurf_t *surf ) {
 				// that get clipped by the near or far clip plane
 				qglStencilOp( GL_KEEP, tr.stencilDecr, tr.stencilDecr );
 				GL_Cull( CT_FRONT_SIDED );
-				RB_DrawShadowElementsWithCounters( tri, numIndexes );
+				RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 				qglStencilOp( GL_KEEP, tr.stencilIncr, tr.stencilIncr );
 				GL_Cull( CT_BACK_SIDED );
-				RB_DrawShadowElementsWithCounters( tri, numIndexes );
+				RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 			}
 
 			// traditional depth-pass stencil shadows
 			qglStencilOp( GL_KEEP, GL_KEEP, tr.stencilIncr );
 			GL_Cull( CT_FRONT_SIDED );
-			RB_DrawShadowElementsWithCounters( tri, numIndexes );
+			RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 
 			qglStencilOp( GL_KEEP, GL_KEEP, tr.stencilDecr );
 			GL_Cull( CT_BACK_SIDED );
-			RB_DrawShadowElementsWithCounters( tri, numIndexes );
+			RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 		}
 	} else { // use the formerly patented "Carmack's Reverse" Z-Fail code
 		if( useStencilOpSeperate ) {
 			// Z-Fail with glStencilOpSeparate() which will reduce draw calls
-			GLenum firstFace = backEnd.viewDef->isMirror ? GL_FRONT : GL_BACK;
-			GLenum secondFace = backEnd.viewDef->isMirror ? GL_BACK : GL_FRONT;
-			if ( !external ) { // z-fail
-				qglStencilOpSeparate( firstFace, GL_KEEP, tr.stencilDecr, GL_KEEP );
-				qglStencilOpSeparate( secondFace, GL_KEEP, tr.stencilIncr, GL_KEEP );
-			} else { // depth-pass
-				qglStencilOpSeparate( firstFace, GL_KEEP, GL_KEEP, tr.stencilIncr );
-				qglStencilOpSeparate( secondFace, GL_KEEP, GL_KEEP, tr.stencilDecr );
+			int mode = external ? 1 : 0;
+			if ( rbShadowStencilMode != mode ) {
+				rbShadowStencilMode = mode;
+				GLenum firstFace = backEnd.viewDef->isMirror ? GL_FRONT : GL_BACK;
+				GLenum secondFace = backEnd.viewDef->isMirror ? GL_BACK : GL_FRONT;
+				if ( !external ) { // z-fail
+					qglStencilOpSeparate( firstFace, GL_KEEP, tr.stencilDecr, GL_KEEP );
+					qglStencilOpSeparate( secondFace, GL_KEEP, tr.stencilIncr, GL_KEEP );
+				} else { // depth-pass
+					qglStencilOpSeparate( firstFace, GL_KEEP, GL_KEEP, tr.stencilIncr );
+					qglStencilOpSeparate( secondFace, GL_KEEP, GL_KEEP, tr.stencilDecr );
+				}
 			}
 			GL_Cull( CT_TWO_SIDED );
-			RB_DrawShadowElementsWithCounters( tri, numIndexes );
+			RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 
 		} else { // Z-Fail without glStencilOpSeparate()
 
@@ -1448,20 +1697,20 @@ static void RB_T_Shadow( const drawSurf_t *surf ) {
 			if ( !external ) {
 				qglStencilOp( GL_KEEP, tr.stencilDecr, GL_KEEP );
 				GL_Cull( CT_FRONT_SIDED );
-				RB_DrawShadowElementsWithCounters( tri, numIndexes );
+				RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 				qglStencilOp( GL_KEEP, tr.stencilIncr, GL_KEEP );
 				GL_Cull( CT_BACK_SIDED );
-				RB_DrawShadowElementsWithCounters( tri, numIndexes );
+				RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 			}
 			// traditional depth-pass stencil shadows
 			else {
 				qglStencilOp( GL_KEEP, GL_KEEP, tr.stencilIncr );
 				GL_Cull( CT_FRONT_SIDED );
-				RB_DrawShadowElementsWithCounters( tri, numIndexes );
+				RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 
 				qglStencilOp( GL_KEEP, GL_KEEP, tr.stencilDecr );
 				GL_Cull( CT_BACK_SIDED );
-				RB_DrawShadowElementsWithCounters( tri, numIndexes );
+				RB_DrawShadowElementsWithCounters( tri, numIndexes, !rbShadowPassCfg.useShadowVertexProgram );
 			}
 		}
 	}
@@ -1487,9 +1736,14 @@ void RB_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 	globalImages->BindNull();
 	qglDisableClientState( GL_TEXTURE_COORD_ARRAY );
 
+	const int showShadows = r_showShadows.GetInteger();
+	const bool useDepthBounds = glConfig.depthBoundsTestAvailable && r_useDepthBoundsTest.GetBool();
+	const float polyFactor = r_shadowPolygonFactor.GetFloat();
+	const float polyOffset = r_shadowPolygonOffset.GetFloat();
+
 	// for visualizing the shadows
-	if ( r_showShadows.GetInteger() ) {
-		if ( r_showShadows.GetInteger() == 2 ) {
+	if ( showShadows ) {
+		if ( showShadows == 2 ) {
 			// draw filled in
 			GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_LESS  );
 		} else {
@@ -1501,26 +1755,35 @@ void RB_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 		GL_State( GLS_DEPTHMASK | GLS_COLORMASK | GLS_ALPHAMASK | GLS_DEPTHFUNC_LESS );
 	}
 
-	if ( r_shadowPolygonFactor.GetFloat() || r_shadowPolygonOffset.GetFloat() ) {
-		qglPolygonOffset( r_shadowPolygonFactor.GetFloat(), -r_shadowPolygonOffset.GetFloat() );
+	if ( polyFactor || polyOffset ) {
+		qglPolygonOffset( polyFactor, -polyOffset );
 		qglEnable( GL_POLYGON_OFFSET_FILL );
 	}
 
 	qglStencilFunc( GL_ALWAYS, 1, 255 );
 
-	if ( glConfig.depthBoundsTestAvailable && r_useDepthBoundsTest.GetBool() ) {
+	if ( useDepthBounds ) {
 		qglEnable( GL_DEPTH_BOUNDS_TEST_EXT );
 	}
 
+	rbShadowPassCfg.useShadowVertexProgram = tr.backEndRendererHasVertexPrograms && r_useShadowVertexProgram.GetBool();
+	rbShadowPassCfg.useExternalShadows = r_useExternalShadows.GetInteger();
+	rbShadowPassCfg.useDepthBoundsTest = useDepthBounds;
+	rbShadowPassCfg.showShadows = showShadows;
+	rbShadowPassCfg.useStencilOpSeparate = r_useStencilOpSeparate.GetBool() && qglStencilOpSeparate != NULL;
+	rbShadowPassCfg.useCarmacksReverse = r_useCarmacksReverse.GetBool();
+
+	rbShadowBoundsValid = false;
+	rbShadowStencilMode = -1;
 	RB_RenderDrawSurfChainWithFunction( drawSurfs, RB_T_Shadow );
 
 	GL_Cull( CT_FRONT_SIDED );
 
-	if ( r_shadowPolygonFactor.GetFloat() || r_shadowPolygonOffset.GetFloat() ) {
+	if ( polyFactor || polyOffset ) {
 		qglDisable( GL_POLYGON_OFFSET_FILL );
 	}
 
-	if ( glConfig.depthBoundsTestAvailable && r_useDepthBoundsTest.GetBool() ) {
+	if ( useDepthBounds ) {
 		qglDisable( GL_DEPTH_BOUNDS_TEST_EXT );
 	}
 

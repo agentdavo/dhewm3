@@ -76,6 +76,213 @@ if(NOT MSVC) # GCC/clang or compatible, hopefully
 	endif()
 endif()
 
+# ===========================================================================
+# BAREMETAL — bare-metal RISC-V64 "dOS" cross build (Path B: SDL3-on-dOS).
+# Normally set ON (FORCE) by riscv/toolchain/baremetal-rva23s64.cmake. All edits
+# below are guarded by if(BAREMETAL); a normal desktop build is unaffected.
+# See riscv/docs/design/30-engine-bringup.md and 31-engine-crossbuild-status.md.
+# ===========================================================================
+option(BAREMETAL "Bare-metal RISC-V64 cross build (no OS; uses prebuilt SDL3/gl4es .a)" OFF)
+option(D3_GLPROF "Emit compact per-frame GL call profiling lines on the serial console" OFF)
+if(D3_GLPROF)
+	add_definitions(-DD3_GLPROF=1)
+	message(STATUS "D3_GLPROF: compact GL call profiling enabled")
+endif()
+if(BAREMETAL)
+	add_definitions(-DBAREMETAL)
+	set(BAREMETAL_RV_CODEGEN_FLAGS "" CACHE STRING "Additional GCC tuning flags for bare-metal C and C++")
+	separate_arguments(_bm_codegen UNIX_COMMAND "${BAREMETAL_RV_CODEGEN_FLAGS}")
+	foreach(_bm_flag IN LISTS _bm_codegen)
+		add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:${_bm_flag}>")
+	endforeach()
+	# newlib has no LFS64 (fopen64/ftello64/fseeko64); use minizip's 32-bit FILE API.
+	add_definitions(-DIOAPI_NO_64)
+	message(STATUS "BAREMETAL: bare-metal RISC-V64 cross build (Path B: SDL3-on-dOS)")
+
+	# Force the only supported feature matrix for the bare-metal target.
+	set(BASE          ON  CACHE BOOL "" FORCE)   # hardlinked base game
+	set(D3XP          OFF CACHE BOOL "" FORCE)
+	set(SDL2          OFF CACHE BOOL "" FORCE)
+	set(SDL3          ON  CACHE BOOL "" FORCE)   # Path B keeps SDL3 ON (prebuilt .a)
+	set(IMGUI         OFF CACHE BOOL "" FORCE)   # -> -DIMGUI_DISABLE, C++98 default
+	set(DEDICATED     OFF CACHE BOOL "" FORCE)
+	set(HARDLINK_GAME ON  CACHE BOOL "" FORCE)   # no dlopen on bare metal
+	set(ONATIVE       OFF CACHE BOOL "" FORCE)   # bare-metal toolchain -march must win
+	set(TRACY         OFF CACHE BOOL "" FORCE)
+	set(REPRODUCIBLE_BUILD ON CACHE BOOL "" FORCE)
+
+	# Locations of the prebuilt static deps (do NOT rebuild; see riscv/dos/tests/sdl/Makefile).
+	# Overridable with -D on the cmake line.
+	if(NOT DEFINED BAREMETAL_RISCV_DIR)
+		set(BAREMETAL_RISCV_DIR "${CMAKE_SOURCE_DIR}/../riscv")
+	endif()
+	set(BAREMETAL_DEFER_PRECACHE "0" CACHE STRING "bare-metal demo: defer render-model/sound/GUI precache to first-use to speed map load")
+	if(NOT BAREMETAL_DEFER_PRECACHE MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_DEFER_PRECACHE must be 0 or 1")
+	endif()
+	set(BAREMETAL_QUIET_ASSET_LOADS "0" CACHE STRING "bare-metal demo: suppress high-volume per-asset load logs")
+	if(NOT BAREMETAL_QUIET_ASSET_LOADS MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_QUIET_ASSET_LOADS must be 0 or 1")
+	endif()
+	set(BAREMETAL_IO_STATS "0" CACHE STRING "bare-metal demo: print low-frequency I/O timing summaries")
+	if(NOT BAREMETAL_IO_STATS MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_IO_STATS must be 0 or 1")
+	endif()
+	set(BAREMETAL_SIMD_BENCH "0" CACHE STRING "bare-metal demo: run a small idSIMDProcessor microbench after init")
+	if(NOT BAREMETAL_SIMD_BENCH MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_SIMD_BENCH must be 0 or 1")
+	endif()
+	set(BAREMETAL_BOOT_TO_MENU "0" CACHE STRING "bare-metal demo: drop +map and boot to the main-menu GUI (reachable capture target)")
+	if(NOT BAREMETAL_BOOT_TO_MENU MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_BOOT_TO_MENU must be 0 or 1")
+	endif()
+	set(BAREMETAL_RENDER_PROF "0" CACHE STRING "bare-metal demo: enable softgles2 per-stage [rprof] + [fssrc]/[fsdump]/[fswork] shader-workload profiler (Phase 0 archetype discovery)")
+	if(NOT BAREMETAL_RENDER_PROF MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_RENDER_PROF must be 0 or 1")
+	endif()
+	set(BAREMETAL_NSPROF "0" CACHE STRING "bare-metal: compile in the softgles2 nanosecond zone profiler ([nsprof] lines; rdcycle calibrated to the DTB timebase). 0 = no code at all")
+	if(NOT BAREMETAL_NSPROF MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_NSPROF must be 0 or 1")
+	endif()
+	set(BAREMETAL_NSPROF_INTERVAL "60" CACHE STRING "bare-metal: presented frames per [nsprof] report")
+	set(BAREMETAL_TILE_AB "0" CACHE STRING "bare-metal: alternate the base binning tile (SGL_MT_TILE_W/H vs SGL_MT_TILE_AB_W/H) every frame and time each in [nsprof] ab_frame_base/ab_frame_alt. Needs BAREMETAL_NSPROF=1; use with BAREMETAL_BENCH=1")
+	if(NOT BAREMETAL_TILE_AB MATCHES "^[0-79]$")
+		message(FATAL_ERROR "BAREMETAL_TILE_AB must be 0, 1 (tile shape), 2 (tile claim order), 3 (all harts vs half), 4 (framebin MT gate new vs old), 5 (VS MT threshold), 6 (near-plane clip across harts vs one), 7 (async overlapped framebin flush) or 9 (m8 depth/stencil raster fast path)")
+	endif()
+	set(BAREMETAL_BENCH "0" CACHE STRING "bare-metal DETERMINISTIC BENCH mode: pin the camera to a fixed vantage and freeze game time (g_stopTime) a few frames after the map spawns, so every frame renders identical geometry -> reliable renderer A/B (kills the ~18% frame-to-frame noise from md5 actor animation + scenicWarp). Not for captures/gameplay.")
+	if(NOT BAREMETAL_BENCH MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_BENCH must be 0 or 1")
+	endif()
+	# On-screen stats/fps HUD, drawn into the framebuffer at present. Only sets
+	# the BOOT DEFAULT of bm_sglOverlay -- the cvar is live, so it can be toggled
+	# from the console without a rebuild. Off by default: it turns the render
+	# profiler on to source its counters, and it paints over the frame, so it
+	# must never be on for a capture or an [fbhash] A/B.
+	set(BAREMETAL_SGL_OVERLAY "0" CACHE STRING "bare-metal demo: boot with the softgles2 stats/fps overlay enabled")
+	if(NOT BAREMETAL_SGL_OVERLAY MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_SGL_OVERLAY must be 0 or 1")
+	endif()
+	# FrameBin A/B controls. FrameBin defers programmable draws and clears to a
+	# per-tile replay at flush; it is meant to be PIXEL-IDENTICAL to immediate
+	# mode, so the way to validate it is to build it both ways and compare frame
+	# digests from otherwise identical runs:
+	#   -DBAREMETAL_FRAMEBIN=1 -DBAREMETAL_FB_HASH=1   (deferred)
+	#   -DBAREMETAL_FRAMEBIN=0 -DBAREMETAL_FB_HASH=1   (immediate, the reference)
+	# then diff the [fbhash] lines.
+	set(BAREMETAL_FRAMEBIN "1" CACHE STRING "bare-metal: defer draws into per-tile bins (0 = immediate mode)")
+	if(NOT BAREMETAL_FRAMEBIN MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_FRAMEBIN must be 0 or 1")
+	endif()
+	# Post-transform vertex dedupe. Supposed to be pixel-neutral (the transform is
+	# a pure function of index and uniforms, so computing once and copying gives
+	# the same bits), so it is validated the same way FrameBin is: build both, diff
+	# the [fbhash] lines.
+	set(BAREMETAL_VS_DEDUP "1" CACHE STRING "bare-metal: dedupe indices before the SIMT vertex transform (0 = off)")
+	if(NOT BAREMETAL_VS_DEDUP MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_VS_DEDUP must be 0 or 1")
+	endif()
+	set(BAREMETAL_FB_HASH "0" CACHE STRING "bare-metal: print an [fbhash] digest of every presented frame")
+	if(NOT BAREMETAL_FB_HASH MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_FB_HASH must be 0 or 1")
+	endif()
+	# Fixed game timestep. WITHOUT this, frame content is a function of wall-clock
+	# time, so two builds that run at different speeds render DIFFERENT content at
+	# the same frame index and a digest comparison between them is meaningless --
+	# it reports a difference that is really just "one arm was faster". Measured:
+	# a FrameBin A/B on the animated menu matched for the static opening frames and
+	# then diverged the moment animation started, which is indistinguishable from a
+	# real rendering bug until you control the clock.
+	# Defaults ON whenever frame hashing is on, because the two are only useful
+	# together.
+	set(BAREMETAL_FIXED_TIC "${BAREMETAL_FB_HASH}" CACHE STRING "bare-metal: com_fixedTic (fixes usercmds/frame; NOT sufficient for deterministic frames on its own)")
+	# Makes frame content a function of frame INDEX rather than wall clock, which
+	# is what a cross-run [fbhash] comparison needs -- com_fixedTic alone does not
+	# achieve it (com_ticNumber still comes from real time). Engine-reported frame
+	# times become fictional under this, so leave it off for perf runs.
+	set(BAREMETAL_DETERMINISTIC_CLOCK "${BAREMETAL_FB_HASH}" CACHE STRING "bare-metal: virtual clock advancing one tic per presented frame")
+	if(NOT BAREMETAL_DETERMINISTIC_CLOCK MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_DETERMINISTIC_CLOCK must be 0 or 1")
+	endif()
+	# Directory-wide, NOT target_compile_definitions(bm_boot ...): the clock lives
+	# in riscv/dos/engine/sys_dos.cpp, which is part of src_sys_base -> the engine
+	# BINARY, not bm_boot. Defining it only on bm_boot compiles sys_dos.cpp with
+	# the fallback 0 and the feature silently does nothing -- which is exactly
+	# what happened on the first attempt, and the only symptom was a weak
+	# BM_VClockTick resolving to a null pointer at the call site.
+	add_compile_definitions("BM_DETERMINISTIC_CLOCK=${BAREMETAL_DETERMINISTIC_CLOCK}")
+	# Directory-wide (not bm_boot-scoped) for the same reason as the clock above:
+	# the bench trigger lives in riscv/dos/engine/sys_dos.cpp, part of the engine BINARY.
+	add_compile_definitions("BM_BENCH=${BAREMETAL_BENCH}")
+	# SIMD correctness+timing micro-bench: boots pre-map, runs idSIMD_RVV vs
+	# idSIMD_Generic diff + timing, powers off. Directory-wide (sys_dos.cpp).
+	set(BAREMETAL_SIMDTEST "0" CACHE STRING "bare-metal: run the idSIMD_RVV vs idSIMD_Generic correctness+timing harness at boot, then power off")
+	if(NOT BAREMETAL_SIMDTEST MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_SIMDTEST must be 0 or 1")
+	endif()
+	add_compile_definitions("BM_SIMDTEST=${BAREMETAL_SIMDTEST}")
+	# Quality preset the bare-metal init pins (framework/Common.cpp forces this
+	# twice, since the large detected heap would otherwise classify as Ultra and
+	# the second pass would re-clobber any cfg/+set). 0=Low (default, cheapest for
+	# the software rasteriser), 3=Ultra (full-res uncompressed textures). Higher
+	# specs cost RAM, load time and per-frame sample bandwidth. The Ultra preset
+	# requests anisotropic filtering and soft particles. Common.cpp is engine code.
+	set(BAREMETAL_MACHINE_SPEC "0" CACHE STRING "bare-metal com_machineSpec pinned at init: 0=Low 1=Medium 2=High 3=Ultra")
+	if(NOT BAREMETAL_MACHINE_SPEC MATCHES "^[0-3]$")
+		message(FATAL_ERROR "BAREMETAL_MACHINE_SPEC must be 0..3")
+	endif()
+	add_compile_definitions("BM_MACHINE_SPEC=${BAREMETAL_MACHINE_SPEC}")
+	if(NOT BAREMETAL_FIXED_TIC MATCHES "^[01]$")
+		message(FATAL_ERROR "BAREMETAL_FIXED_TIC must be 0 or 1")
+	endif()
+	# Framebuffer resolution ladder for TCG iteration. Width should be a multiple
+	# of SGL_SIMT_LANES (VLEN/16); height a multiple of SGL_MT_TILE_H (lanes/4).
+	# Defaults keep the shipping 768x432 (16:9, VLEN=1024 / 64-lane aligned).
+	set(BAREMETAL_FB_WIDTH "768" CACHE STRING "bare-metal demo: r_customWidth (SIMT-aligned)")
+	set(BAREMETAL_FB_HEIGHT "432" CACHE STRING "bare-metal demo: r_customHeight (MT-tile-aligned)")
+	if(NOT BAREMETAL_FB_WIDTH MATCHES "^[0-9]+$" OR NOT BAREMETAL_FB_HEIGHT MATCHES "^[0-9]+$")
+		message(FATAL_ERROR "BAREMETAL_FB_WIDTH/HEIGHT must be positive integers")
+	endif()
+	# Supersampled anti-aliasing. BAREMETAL_FB_WIDTH/HEIGHT are the DISPLAY
+	# resolution (the virtio-gpu scanout); with SSAA>1 the engine renders at
+	# render-res = display * SSAA and dos_present.c box-downsamples back to the
+	# display size. BM_FB_WIDTH/HEIGHT (which drive r_customWidth/Height and the
+	# GL context size) therefore carry the supersampled render size, and BM_SSAA
+	# carries the factor so the payload knows how much to shrink at present.
+	# SSAA=1 is bit-identical to the old behaviour (render == display).
+	set(BAREMETAL_SSAA "1" CACHE STRING "bare-metal demo: supersampling factor (1..4)")
+	if(NOT BAREMETAL_SSAA MATCHES "^[1-4]$")
+		message(FATAL_ERROR "BAREMETAL_SSAA must be 1..4")
+	endif()
+	math(EXPR BM_RENDER_WIDTH "${BAREMETAL_FB_WIDTH} * ${BAREMETAL_SSAA}")
+	math(EXPR BM_RENDER_HEIGHT "${BAREMETAL_FB_HEIGHT} * ${BAREMETAL_SSAA}")
+	# dhewm3 overwrites CMAKE_*_FLAGS_RELWITHDEBINFO further down and drops CMake's
+	# usual -DNDEBUG, so the shipped bare-metal ELF carries ~2900 live assert()
+	# call sites (idList/idVec3/idMat3 bounds checks inlined all over the frame and
+	# game-tick paths). Restore it for the bare-metal image only -- desktop dhewm3
+	# keeps upstream behaviour. Verified there are no asserts with side effects
+	# (assignment or ++/--) in neo/ outside the vendored libs, so this removes
+	# checks and nothing else. -g is unaffected; DWARF is still emitted.
+	add_compile_definitions(NDEBUG)
+
+	get_filename_component(BAREMETAL_RISCV_DIR "${BAREMETAL_RISCV_DIR}" ABSOLUTE)
+	set(BM_SDL3_INCLUDE "${BAREMETAL_RISCV_DIR}/third_party/sdl3/include")
+	set(BM_SDL3_LIB "${BAREMETAL_RISCV_DIR}/third_party/sdl3/libSDL3-riscv.a"
+		CACHE FILEPATH "Bare-metal SDL3 archive")
+	set(BM_SGL_DIR      "${BAREMETAL_RISCV_DIR}/softgles2")
+	set(BM_BOOT_DIR     "${BAREMETAL_RISCV_DIR}/dos/boot")
+	set(BM_DOS_DIR      "${BAREMETAL_RISCV_DIR}/dos")
+	set(BM_ENGINE_DIR   "${BAREMETAL_RISCV_DIR}/dos/engine")
+	set(BM_AUDIO_DIR    "${BAREMETAL_RISCV_DIR}/dos/audio")
+
+	if(NOT EXISTS "${BM_SDL3_LIB}")
+		message(WARNING "BAREMETAL: prebuilt lib not found: ${BM_SDL3_LIB}")
+	endif()
+
+	# riscv/dos/engine/{sys_dos,cxxrt}.cpp include "dos/boot/runtime.h" (and the AL/ stub
+	# headers live under riscv/dos/engine/include) -> put riscv/ on every TU's path.
+	include_directories("${BAREMETAL_RISCV_DIR}")
+endif()
+
 if(NOT CMAKE_SYSTEM_PROCESSOR)
 	message(FATAL_ERROR "No target CPU architecture set")
 endif()
@@ -194,10 +401,26 @@ if(CMAKE_MAJOR_VERSION LESS 3 OR ( CMAKE_MAJOR_VERSION EQUAL 3 AND CMAKE_MINOR_V
 endif()
 
 # libs
-find_package(OpenAL REQUIRED)
-include_directories(${OPENAL_INCLUDE_DIR})
+if(BAREMETAL)
+	# No system OpenAL on bare metal: the openal_stub.cpp provides the AL_* impls.
+	# Headers (AL/al.h etc.) come from a vendored set under riscv/dos/engine/include.
+	# (find_package(OpenAL REQUIRED) would FATAL under CMAKE_SYSTEM_NAME=Generic.)
+	set(OPENAL_LIBRARY "")
+	include_directories("${BM_ENGINE_DIR}/include")  # vendored AL/ headers, if present
+else()
+	find_package(OpenAL REQUIRED)
+	include_directories(${OPENAL_INCLUDE_DIR})
+endif()
 
-if (SDL3)
+if(BAREMETAL)
+	# Path B keeps SDL3 ON but uses the PREBUILT static libSDL3-riscv.a + headers
+	# directly (the find_package(SDL3 ... COMPONENTS SDL3-shared) CONFIG lookup
+	# would fail for a static, non-installed SDL3). idlib + every target just need
+	# the headers on the include path and the .a in the link group (added later).
+	include_directories(SYSTEM "${BM_SDL3_INCLUDE}")
+	set(SDLx_LIBRARY "${BM_SDL3_LIB}")
+	add_definitions(-DD3_SDL3=1)
+elseif (SDL3)
 	if(SDL2)
 		message(WARNING "You enabled both SDL2 and SDL3. Only one can be used at a time, disabling SDL2")
 		set(SDL2 OFF CACHE BOOL "Use SDL2 (make sure SDL3 is disabled!)" FORCE)
@@ -256,12 +479,26 @@ if(NOT IMGUI)
 	set (CMAKE_CXX_STANDARD 98)
 endif()
 
+if(BAREMETAL)
+	# The bare-metal engine + SDL3 headers + threads.cpp static_assert need C++11.
+	# (IMGUI is OFF, which would otherwise drop us to C++98.)
+	set(CMAKE_CXX_STANDARD 11)
+	set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
+
 if(DEFINED ENV{MSYSTEM})
 	message(STATUS "Detected MSYS or similar environment. Using alternate curl path")
 	set(CURL_NO_CURL_CMAKE ON)
 endif()
 
-find_package(CURL QUIET)
+if(BAREMETAL)
+	# Never use the HOST libcurl when cross-compiling for bare metal (it would be
+	# found via the host sysroot and wrongly enable ID_ENABLE_CURL / link host .so).
+	set(CURL_FOUND OFF)
+endif()
+if(NOT BAREMETAL)
+	find_package(CURL QUIET)
+endif()
 if(CURL_FOUND)
 	set(ID_ENABLE_CURL ON)
 	include_directories(${CURL_INCLUDE_DIR})
@@ -366,7 +603,12 @@ if(D3_COMPILER_IS_GCC_OR_CLANG)
 	add_compile_options(-pipe)
 	add_compile_options(-Wall)
 
-	if(NOT CMAKE_CROSSCOMPILING AND ONATIVE)
+	if(BAREMETAL)
+		# Do NOT inject any -march/-mtune: the bare-metal toolchain's explicit
+		# rva23s64 profile, -mabi=lp64d and -mcmodel=medany must win (already true
+		# since this is a cross build with
+		# ONATIVE off and cpu!=x86, but make it explicit and future-proof).
+	elseif(NOT CMAKE_CROSSCOMPILING AND ONATIVE)
 		add_compile_options(-march=native)
 	elseif(NOT APPLE AND cpu STREQUAL "x86")
 		add_compile_options(-march=pentium3)
@@ -858,6 +1100,7 @@ set(src_idlib
 	idlib/math/Rotation.cpp
 	idlib/math/Simd.cpp
 	idlib/math/Simd_Generic.cpp
+	idlib/math/Simd_RVV.cpp
 	idlib/math/Simd_AltiVec.cpp
 	idlib/math/Simd_MMX.cpp
 	idlib/math/Simd_3DNow.cpp
@@ -1183,7 +1426,28 @@ else()
 endif()
 
 
-if(AROS)
+if(BAREMETAL)
+	# Path B sys layer: keep the stock, portable, SDL3-based files (cpu/threads/
+	# events/glimp/sys_local) and replace ONLY the POSIX-specific files
+	# (posix_main.cpp + posix_net.cpp + linux/main.cpp) with riscv/dos/engine/sys_dos.cpp.
+	# The CRT (_start/_cstart), entry adapter (kmain) and newlib bottom-end live in
+	# riscv/dos/{boot,engine,runtime} and are added to the link group, not as engine TUs here.
+	set(src_sys_base
+		sys/cpu.cpp
+		sys/threads.cpp
+		sys/events.cpp
+		sys/sys_local.cpp
+		"${BM_ENGINE_DIR}/sys_dos.cpp"   # Sys_* not covered by the SDL files + dhewm3_main
+		"${BM_ENGINE_DIR}/cxxrt.cpp"     # operator new/delete, __cxa_* glue
+		sys/platform.h
+		sys/sys_local.h
+		sys/sys_public.h
+	)
+
+	set(src_sys_core
+		sys/glimp.cpp                    # stock SDL3 GLimp -> SDL_GL_* -> dos driver
+	)
+elseif(AROS)
 	set(DHEWM3BINARY "ADoom3")
 	set(sys_libs ${sys_libs} dynmod)
 
@@ -1286,8 +1550,26 @@ include_directories(${CMAKE_BINARY_DIR})
 include_directories(${CMAKE_SOURCE_DIR})
 
 add_library(idlib STATIC ${src_idlib})
-if(SDL3)
+if(BAREMETAL)
+	# Re-enable FMA contraction for idlib on the bare-metal target. The top-level
+	# -ffp-contract=off is upstream's guard for desktop demo/physics determinism
+	# (gcc PR100839); bare-metal DoomOS records no demos and replays no netgames,
+	# and this is the library behind every matrix/vector/plane operation in map
+	# load and the game tick. Scoped to BAREMETAL so desktop dhewm3 keeps
+	# upstream's determinism guarantee untouched.
+	target_compile_options(idlib PRIVATE -ffp-contract=fast)
+	# GCC 16 with -O2 -mrvv-vector-bits=zvl auto-vectorizes tiny idVec3/idMat3/
+	# idBounds ops into vector register spills and vsetvli TB exits across scalar
+	# C++ code. Disable tree auto-vectorization for scalar idlib TUs while
+	# leaving hand-written RVV intrinsics in Simd_RVV.cpp untouched.
+	set(_bm_idlib_novec ${src_idlib})
+	list(REMOVE_ITEM _bm_idlib_novec idlib/math/Simd_RVV.cpp)
+	set_source_files_properties(${_bm_idlib_novec}
+		PROPERTIES COMPILE_OPTIONS "-fno-tree-vectorize")
+endif()
+if(SDL3 AND NOT BAREMETAL)
 	target_link_libraries(idlib SDL3::Headers) # so it can use SDL_Endian.h
+	# (BAREMETAL adds the prebuilt SDL3 headers via include_directories instead.)
 endif()
 if (AROS)
 	if(CMAKE_SYSTEM_PROCESSOR STREQUAL "i386")
@@ -1295,13 +1577,164 @@ if (AROS)
 	else()
 		set(AROS_ARCH ${CMAKE_SYSTEM_PROCESSOR})
 	endif()
+elseif(BAREMETAL)
+	# No -fPIC on the static bare-metal image (fixed-address, -fno-pic toolchain).
 else()
 	if(D3_COMPILER_IS_GCC_OR_CLANG AND NOT MINGW)
 		set_target_properties(idlib PROPERTIES COMPILE_FLAGS "-fPIC")
 	endif()
 endif()
 
+if(BAREMETAL)
+	# Some bare-metal sys/runtime sources live under riscv/ (outside neo/), which
+	# breaks source_group(TREE neo ...) ("not a prefix"). source_group is purely
+	# cosmetic IDE grouping, so make it a no-op for the bare-metal build.
+	function(source_group)
+	endfunction()
+endif()
+
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} PREFIX neo FILES ${src_idlib})
+
+if(BAREMETAL)
+	# ----- bare-metal C runtime + renderer-backend static libs ---------------
+	# Built as plain C with the toolchain's freestanding C flags. These mirror the
+	# proven riscv/dos/tests/sdl/Makefile recipe (boot + dos_syscalls + softgles2 backend +
+	# gl4es bridge + dos_present). The prebuilt libSDL3-riscv.a + libGL-riscv.a are
+	# linked directly (NOT rebuilt). See riscv/dos/tests/sdl/Makefile "sdl-dos" target.
+	enable_language(ASM)
+
+	# 1) boot CRT (start.S/_start, runtime.c/_cstart, sbi.c, trap.c) + entry adapter.
+	add_library(bm_boot STATIC
+		"${BM_BOOT_DIR}/start.S"
+		"${BM_BOOT_DIR}/runtime.c"
+		"${BM_BOOT_DIR}/sbi.c"
+		"${BM_BOOT_DIR}/trap.c"
+		"${BM_BOOT_DIR}/irq.c"
+		"${BM_BOOT_DIR}/fdt.c"
+		"${BM_ENGINE_DIR}/engine_kmain.c"
+		"${BM_ENGINE_DIR}/texture_jobs.c"
+		"${BM_DOS_DIR}/runtime/dos_syscalls.c"
+		"${BM_DOS_DIR}/runtime/dos_mem_rvv.c"
+		"${BM_DOS_DIR}/runtime/dos_slab.c"
+		"${BM_DOS_DIR}/runtime/dos_hart_entry.S"
+		"${BM_DOS_DIR}/runtime/dos_thread.c"
+		"${BM_DOS_DIR}/drivers/block/dos_virtio_blk.c"   # virtio-blk MMIO read+write driver (doc 10)
+		"${BM_DOS_DIR}/fs/dosfs.c"            # flat read-only dosfs reader  (doc 12)
+		"${BM_DOS_DIR}/fs/dos_ramfs.c"        # writable save/config RAM overlay
+		"${BM_DOS_DIR}/fs/savefs.c"           # persistent append-only journal (doc 13)
+	)
+	target_include_directories(bm_boot PRIVATE "${BAREMETAL_RISCV_DIR}")
+	# runtime.c runs BEFORE .bss is live, so it must not execute vector code:
+	# GCC autovectorised bm_zero_range()'s byte-alignment head loop into a
+	# 30-instruction RVV early-break sequence (vid.v, vand/vmseq/vmor.mm, vcpop.m)
+	# that ran before the region it is about to zero exists. Harmless in practice
+	# because __bss_start is aligned, but it means _cstart issues vector
+	# instructions on the strength of OpenSBI having left sstatus.VS on.
+	set_source_files_properties("${BM_BOOT_DIR}/runtime.c"
+		PROPERTIES COMPILE_OPTIONS "-fno-tree-vectorize")
+	set_source_files_properties("${BM_DOS_DIR}/runtime/dos_mem_rvv.c"
+		PROPERTIES COMPILE_OPTIONS "-fno-tree-loop-distribute-patterns;-fno-tree-vectorize;-fomit-frame-pointer;-O2")
+	set_source_files_properties("${BM_DOS_DIR}/runtime/dos_slab.c"
+		PROPERTIES COMPILE_OPTIONS "-fno-builtin-malloc;-fno-builtin-calloc;-fno-builtin-realloc;-fno-builtin-free;-fomit-frame-pointer;-O2")
+	target_compile_definitions(bm_boot PRIVATE
+		"BM_DEFER_PRECACHE=${BAREMETAL_DEFER_PRECACHE}"
+		"BM_QUIET_ASSET_LOADS=${BAREMETAL_QUIET_ASSET_LOADS}"
+		"BM_IO_STATS=${BAREMETAL_IO_STATS}"
+		"BM_SIMD_BENCH=${BAREMETAL_SIMD_BENCH}"
+		"BM_BOOT_TO_MENU=${BAREMETAL_BOOT_TO_MENU}"
+		"BM_RENDER_PROF=${BAREMETAL_RENDER_PROF}"
+		"BM_SGL_OVERLAY=${BAREMETAL_SGL_OVERLAY}"
+		"BM_FIXED_TIC=${BAREMETAL_FIXED_TIC}"
+		"BM_DETERMINISTIC_CLOCK=${BAREMETAL_DETERMINISTIC_CLOCK}"
+		"BM_FB_WIDTH=${BM_RENDER_WIDTH}"
+		"BM_FB_HEIGHT=${BM_RENDER_HEIGHT}"
+		"BM_SSAA=${BAREMETAL_SSAA}"
+	)
+
+	# 2) SoftGLES2 backend, namespaced to sgl2_* for the gl4es GLES2 resolver.
+	set(BM_SGL_MANIFEST "${BM_SGL_DIR}/sources.mk")
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BM_SGL_MANIFEST}")
+	file(READ "${BM_SGL_MANIFEST}" BM_SGL_MANIFEST_TEXT)
+	string(REGEX MATCHALL "src/[A-Za-z0-9_]+[.][cS]" BM_SGL_SOURCE_PATHS "${BM_SGL_MANIFEST_TEXT}")
+	set(BM_SGL_SOURCES)
+	foreach(source ${BM_SGL_SOURCE_PATHS})
+		list(APPEND BM_SGL_SOURCES "${BM_SGL_DIR}/${source}")
+	endforeach()
+	add_library(bm_sgl STATIC ${BM_SGL_SOURCES})
+	option(BAREMETAL_SGL_FULL_NPOT "Enable unrestricted NPOT textures in SoftGLES2" OFF)
+	option(BAREMETAL_RASTER_PARETO "Sample RVV raster stages (diagnostic build only)" OFF)
+	set_source_files_properties("${BM_SGL_DIR}/src/sg_raster.c" "${BM_SGL_DIR}/src/sg_prof.c"
+		PROPERTIES COMPILE_DEFINITIONS "SGL_PARETO=$<BOOL:${BAREMETAL_RASTER_PARETO}>")
+	# Re-enable FMA contraction for the software renderer only. The top-level
+	# add_compile_options(-ffp-contract=off) above is upstream dhewm3's guard for
+	# demo/physics determinism, but it lands on every target including this one,
+	# where it costs real throughput: sg_raster.c compiles 89 FMA instructions
+	# with contraction off against 128 with it on (+44%), and that file is the
+	# per-fragment raster wrapper. softgles2 has no determinism contract with the
+	# engine -- it consumes vertices and produces pixels. Target options are
+	# emitted after directory options, so this wins.
+	# NOTE: this can perturb the kernel-vs-VM bit-exactness gates (iakernrun,
+	# ovkrun, atestrv); both sides are built with the same flag so they should
+	# stay consistent, but re-run them after changing this.
+	# C-only: the hand-written RVV kernels (src/sg_asm_*.S) are also in bm_sgl
+	# and must not get -include of a C header.
+	target_compile_options(bm_sgl PRIVATE
+		$<$<COMPILE_LANGUAGE:C>:-DSGL_BAREMETAL>
+		$<$<COMPILE_LANGUAGE:C>:-ffp-contract=fast>
+		$<$<COMPILE_LANGUAGE:C>:-fno-tree-loop-distribute-patterns>
+		$<$<COMPILE_LANGUAGE:C>:-fno-math-errno>
+		"$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${BM_SGL_DIR}/src/sgl2_names.h>")
+	# A huge minimum disables the dedupe without a second code path to keep in
+	# sync -- the guard it already has becomes permanently false.
+	if(BAREMETAL_VS_DEDUP)
+		set(BM_VS_DEDUP_MIN 64)
+	else()
+		set(BM_VS_DEDUP_MIN 0x7FFFFFFF)
+	endif()
+	target_compile_definitions(bm_sgl PRIVATE
+		"$<$<BOOL:${BAREMETAL_SGL_FULL_NPOT}>:SGL_TEXTURE_FULL_NPOT=1>"
+		"SGL_FRAMEBIN_DEFAULT=${BAREMETAL_FRAMEBIN}"
+		"SGL_VS_DEDUP_MIN_VERTS=${BM_VS_DEDUP_MIN}"
+		"SGL_NSPROF=${BAREMETAL_NSPROF}"
+		"SGL_NSPROF_INTERVAL=${BAREMETAL_NSPROF_INTERVAL}"
+		"SGL_MT_TILE_AB_DEFAULT=${BAREMETAL_TILE_AB}")
+	target_include_directories(bm_sgl PRIVATE
+		"${BAREMETAL_RISCV_DIR}" "${BM_SGL_DIR}/include" "${BM_SGL_DIR}/src")
+
+	add_library(bm_gles_proc STATIC "${BM_SGL_DIR}/src/gles_proc.c")
+	target_compile_definitions(bm_gles_proc PRIVATE SGL_BAREMETAL)
+	target_include_directories(bm_gles_proc PRIVATE "${BAREMETAL_RISCV_DIR}" "${BM_SGL_DIR}/include" "${BM_SGL_DIR}/src")
+
+	# 3) Direct SoftGLES2 provider + the dos present/blit surface that the SDL3
+	#    "dos" video driver forwards into.
+	add_library(bm_bridge STATIC
+		"${BM_SGL_DIR}/src/sgl_direct_provider.c"
+		"${BM_DOS_DIR}/sdl/dos_present.c"
+		"${BM_DOS_DIR}/drivers/gpu/dos_virtio_gpu.c"
+	)
+	target_compile_options(bm_bridge PRIVATE -DSGL_BAREMETAL "SHELL:-include ${BM_SGL_DIR}/src/sgl2_names.h")
+	target_compile_definitions(bm_bridge PRIVATE
+		SGL_DIRECT_PROVIDER_OWNS_DOS_GL
+		"BM_FB_HASH=${BAREMETAL_FB_HASH}" "BM_SSAA=${BAREMETAL_SSAA}"
+		"SGL_NSPROF=${BAREMETAL_NSPROF}")
+	target_include_directories(bm_bridge PRIVATE
+		"${BAREMETAL_RISCV_DIR}" "${BM_DOS_DIR}" "${BM_SGL_DIR}/include"
+		"${BM_SGL_DIR}/src")
+
+	# 4) dOS OpenAL ABI shim -> miniaudio device-less mixer -> serial PCM sink.
+	# The virtio-snd backend is selected later by compiling dos_audio.c with
+	# DOS_AUDIO_VIRTIO once the TX virtqueue driver is complete.
+	add_library(bm_audio STATIC
+		"${BM_AUDIO_DIR}/miniaudio_impl.c"
+		"${BM_AUDIO_DIR}/ma_stubs.c"
+		"${BM_AUDIO_DIR}/dos_audio.c"
+		"${BM_AUDIO_DIR}/openal/al.c"
+	)
+	target_compile_options(bm_audio PRIVATE -fno-tree-vectorize)
+	target_include_directories(bm_audio BEFORE PRIVATE
+		"${BM_AUDIO_DIR}" "${BM_AUDIO_DIR}/openal" "${BAREMETAL_RISCV_DIR}"
+		"${BAREMETAL_RISCV_DIR}/third_party/miniaudio")
+endif()
 
 if(HARDLINK_GAME)
 	if(BASE)
@@ -1341,6 +1774,65 @@ if(HARDLINK_GAME)
 else()
 	set_target_properties(${DHEWM3BINARY} PROPERTIES COMPILE_DEFINITIONS "__DOOM_DLL__;${TOOLS_DEFINES}")
 endif()
+if(BAREMETAL)
+	# Suppress GCC 16 RVV auto-vectorization spill/vsetvli explosions on scalar
+	# engine/game/renderer/sound/UI C++ TUs (all real engine SIMD dispatches
+	# through idlib/math/Simd_RVV.cpp, and software rendering lives in bm_sgl).
+	target_compile_options(${DHEWM3BINARY} PRIVATE -fno-tree-vectorize)
+	# -nostdlib static image at engine.ld's load address. The whole-program link
+	# group resolves the mutual references between the engine objects, idlib, the
+	# prebuilt SDL3 + gl4es, the softgles2 backend / bridge / dos present surface,
+	# the boot CRT, and newlib + the C++ ABI support libs. The DWARF unwinder is
+	# in libgcc.a (there is NO libgcc_eh.a for this newlib gcc16 - see status doc),
+	# and libsupc++.a provides __cxa_throw / personality (exceptions are ON).
+	set_target_properties(${DHEWM3BINARY} PROPERTIES
+		LINK_FLAGS "-nostdlib -static -Wl,--gc-sections -Wl,--build-id=none -T \"${BAREMETAL_ENGINE_LD}\"")
+	set_property(TARGET ${DHEWM3BINARY} APPEND PROPERTY
+		LINK_DEPENDS "${BAREMETAL_ENGINE_LD}")
+	# Use --start-group/--end-group around the archives so the link order between
+	# idlib, the engine objects (the exe's own objects come first automatically),
+	# SDL3, gl4es, softgles2, the bridge, the boot CRT and newlib is irrelevant.
+	option(BAREMETAL_SHIM_PROFILE "Diagnostic GL boundary timing and gl4es allocation ownership" OFF)
+	if(BAREMETAL_SHIM_PROFILE)
+		find_package(Python3 REQUIRED COMPONENTS Interpreter)
+		set(SHIM_PROFILE_DIR "${CMAKE_CURRENT_BINARY_DIR}/shim-profile")
+		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+			"${BM_BRIDGE_DIR}/generate_profile.py" "${BM_BRIDGE_DIR}/gles_proc.c"
+			"${BM_SGL_DIR}/include/sgl_gl.h" "${BM_GL4ES_INCLUDE}/GL/glext.h"
+			"${CMAKE_CURRENT_SOURCE_DIR}/renderer/qgl_proc.h" "${CMAKE_CURRENT_SOURCE_DIR}/renderer/qgl.h")
+		execute_process(COMMAND "${Python3_EXECUTABLE}" "${BM_BRIDGE_DIR}/generate_profile.py"
+			"${SHIM_PROFILE_DIR}" RESULT_VARIABLE SHIM_GEN_RESULT)
+		if(NOT SHIM_GEN_RESULT EQUAL 0)
+			message(FATAL_ERROR "Failed to generate shim profile wrappers")
+		endif()
+		include("${SHIM_PROFILE_DIR}/profile_link.cmake")
+		add_custom_command(OUTPUT "${SHIM_PROFILE_DIR}/libGL-profile.a"
+			COMMAND "${CMAKE_OBJCOPY}" "--redefine-syms=${SHIM_PROFILE_DIR}/profile_alloc.syms"
+				"${BM_GL4ES_LIB}" "${SHIM_PROFILE_DIR}/libGL-profile.a"
+			DEPENDS "${BM_GL4ES_LIB}" "${SHIM_PROFILE_DIR}/profile_alloc.syms" VERBATIM)
+		add_custom_target(shim_profile_archive DEPENDS "${SHIM_PROFILE_DIR}/libGL-profile.a")
+		add_dependencies(${DHEWM3BINARY} shim_profile_archive)
+		set(BM_GL4ES_LIB "${SHIM_PROFILE_DIR}/libGL-profile.a")
+		target_sources(bm_bridge PRIVATE "${BM_BRIDGE_DIR}/profile.c"
+			"${SHIM_PROFILE_DIR}/profile_front.c" "${SHIM_PROFILE_DIR}/profile_driver.c")
+		target_compile_definitions(bm_bridge PRIVATE BM_SHIM_PROFILE=1)
+		target_link_libraries(${DHEWM3BINARY} ${SHIM_WRAP_FLAGS})
+	endif()
+	target_compile_definitions(${DHEWM3BINARY} PRIVATE BAREMETAL_NO_GL4ES=1)
+	target_link_libraries(${DHEWM3BINARY}
+		-Wl,--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc
+		-Wl,--start-group
+		idlib
+		bm_sgl
+		bm_gles_proc
+		bm_bridge
+		bm_audio
+		"${BM_SDL3_LIB}"
+		bm_boot
+		-lc -lm -lstdc++ -lsupc++ -lgcc
+		-Wl,--end-group
+	)
+else()
 	set_target_properties(${DHEWM3BINARY} PROPERTIES LINK_FLAGS "${ldflags}")
 	set_target_properties(${DHEWM3BINARY} PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/sys/osx/Info.plist)
 
@@ -1351,13 +1843,27 @@ endif()
 		${SDLx_LIBRARY}
 		${sys_libs}
 	)
+endif()
 
-	if(NOT APPLE AND NOT WIN32)
+	if(NOT APPLE AND NOT WIN32 AND NOT BAREMETAL)
 		install(TARGETS ${DHEWM3BINARY}
 				RUNTIME DESTINATION "${bindir}"
 				LIBRARY DESTINATION "${libdir}"
 				ARCHIVE DESTINATION "${libdir}"
 		)
+	endif()
+
+	if(BAREMETAL)
+		# `cmake --build build-rv --target dist` rebuilds the engine, then stamps
+		# the engine ELF into riscv/build/dist/ with a manifest containing its Git
+		# revision, dirty state, size, SHA-256 and entry point. The script validates it.
+		find_package(Python3 REQUIRED COMPONENTS Interpreter)
+		add_custom_target(dist
+			COMMAND "${Python3_EXECUTABLE}" "${BAREMETAL_RISCV_DIR}/tools/build/stamp_dist.py" "$<TARGET_FILE:${DHEWM3BINARY}>"
+			DEPENDS ${DHEWM3BINARY}
+			WORKING_DIRECTORY "${BAREMETAL_RISCV_DIR}/.."
+			COMMENT "Stamping rv64 ELF payloads -> riscv/build/dist/"
+			USES_TERMINAL VERBATIM)
 	endif()
 endif()
 

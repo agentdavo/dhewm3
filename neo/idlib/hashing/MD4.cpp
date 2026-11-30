@@ -67,7 +67,7 @@ static unsigned char PADDING[64] = {
 
 /* F, G and H are basic MD4 functions. */
 #define F(x, y, z) (((x) & (y)) | ((~x) & (z)))
-#define G(x, y, z) (((x) & (y)) | ((x) & (z)) | ((y) & (z)))
+#define G(x, y, z) (((x) & (y)) | (((x) | (y)) & (z)))
 #define H(x, y, z) ((x) ^ (y) ^ (z))
 
 /* ROTATE_LEFT rotates x left n bits. */
@@ -106,7 +106,15 @@ static void Decode( UINT4 *output, const unsigned char *input, unsigned int len 
 static void MD4_Transform( UINT4 state[4], const unsigned char block[64] ) {
 	UINT4 a = state[0], b = state[1], c = state[2], d = state[3], x[16];
 
-	Decode (x, block, 64);
+#if defined(__riscv) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	// Avoid byte loads and shifts for the aligned texture and file blocks.
+	if ( ( reinterpret_cast<uintptr_t>( block ) & (alignof( UINT4 ) - 1) ) == 0 ) {
+		__builtin_memcpy( x, __builtin_assume_aligned( block, alignof( UINT4 ) ), sizeof( x ) );
+	} else
+#endif
+	{
+		Decode( x, block, sizeof( x ) );
+	}
 
 	/* Round 1 */
 	FF (a, b, c, d, x[ 0], S11);			/* 1 */

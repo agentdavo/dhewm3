@@ -772,13 +772,14 @@ idRenderModel *idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 
 	staticModel->bounds.Clear();
 
-	if ( r_showSkel.GetInteger() ) {
+	const int showSkel = r_showSkel.GetInteger();
+	if ( showSkel ) {
 		if ( ( view != NULL ) && ( !r_skipSuppress.GetBool() || !ent->suppressSurfaceInViewID || ( ent->suppressSurfaceInViewID != view->renderView.viewID ) ) ) {
 			// only draw the skeleton
 			DrawJoints( ent, view );
 		}
 
-		if ( r_showSkel.GetInteger() > 1 ) {
+		if ( showSkel > 1 ) {
 			// turn off the model when showing the skeleton
 			staticModel->InitEmpty( MD5_SnapshotName );
 			return staticModel;
@@ -786,7 +787,8 @@ idRenderModel *idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 	}
 
 	// create all the surfaces
-	for( mesh = meshes.Ptr(), i = 0; i < meshes.Num(); i++, mesh++ ) {
+	const int numMeshes = meshes.Num();
+	for( mesh = meshes.Ptr(), i = 0; i < numMeshes; i++, mesh++ ) {
 		// avoid deforming the surface if it will be a nodraw due to a skin remapping
 		// FIXME: may have to still deform clipping hulls
 		const idMaterial *shader = mesh->shader;
@@ -801,7 +803,10 @@ idRenderModel *idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 
 		modelSurface_t *surf;
 
-		if ( staticModel->FindSurfaceWithId( i, surfaceNum ) ) {
+		if ( i < staticModel->surfaces.Num() && staticModel->surfaces[i].id == i ) {
+			mesh->surfaceNum = i;
+			surf = &staticModel->surfaces[i];
+		} else if ( staticModel->FindSurfaceWithId( i, surfaceNum ) ) {
 			mesh->surfaceNum = surfaceNum;
 			surf = &staticModel->surfaces[surfaceNum];
 		} else {

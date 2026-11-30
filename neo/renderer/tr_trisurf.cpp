@@ -733,6 +733,8 @@ R_CreateSilRemap
 */
 static int *R_CreateSilRemap( const srfTriangles_t *tri ) {
 	int		c_removed, c_unique;
+	(void)c_removed;
+	(void)c_unique;
 	int		*remap;
 	int		i, j, hashKey;
 	const idDrawVert *v1, *v2;
@@ -1036,6 +1038,7 @@ void R_IdentifySilEdges( srfTriangles_t *tri, bool omitCoplanarEdges ) {
 	int		i;
 	int		numTris;
 	int		shared, single;
+	(void)shared;
 
 	omitCoplanarEdges = false;	// optimization doesn't work for some reason
 
@@ -1195,7 +1198,10 @@ typedef struct {
 static void	R_DeriveFaceTangents( const srfTriangles_t *tri, faceTangents_t *faceTangents ) {
 	int		i;
 	int			c_textureDegenerateFaces;
+	(void)c_textureDegenerateFaces;
 	int			c_positive, c_negative;
+	(void)c_positive;
+	(void)c_negative;
 	faceTangents_t	*ft;
 	idDrawVert	*a, *b, *c;
 

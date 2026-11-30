@@ -672,10 +672,46 @@ Returns true if the box is outside the given global frustum, (positive sides are
 =================
 */
 bool R_CullLocalBox( const idBounds &bounds, const float modelMatrix[16], int numPlanes, const idPlane *planes ) {
-	if ( R_RadiusCullLocalBox( bounds, modelMatrix, numPlanes, planes ) ) {
-		return true;
+	const int cullMode = r_useCulling.GetInteger();
+	if ( cullMode == 0 ) {
+		return false;
 	}
-	return R_CornerCullLocalBox( bounds, modelMatrix, numPlanes, planes );
+	if ( cullMode == 1 ) {
+		return R_RadiusCullLocalBox( bounds, modelMatrix, numPlanes, planes );
+	}
+
+	// Exact OBB-vs-planes test without sqrtf or 8-corner expansion:
+	// transform box center once, and only compute projected half-extent r_eff
+	// when the center lies on the outside (d >= 0) of a frustum plane.
+	const float lx = ( bounds[0][0] + bounds[1][0] ) * 0.5f;
+	const float ly = ( bounds[0][1] + bounds[1][1] ) * 0.5f;
+	const float lz = ( bounds[0][2] + bounds[1][2] ) * 0.5f;
+	const float ex = bounds[1][0] - lx;
+	const float ey = bounds[1][1] - ly;
+	const float ez = bounds[1][2] - lz;
+
+	const float wx = lx * modelMatrix[0] + ly * modelMatrix[4] + lz * modelMatrix[8]  + modelMatrix[12];
+	const float wy = lx * modelMatrix[1] + ly * modelMatrix[5] + lz * modelMatrix[9]  + modelMatrix[13];
+	const float wz = lx * modelMatrix[2] + ly * modelMatrix[6] + lz * modelMatrix[10] + modelMatrix[14];
+
+	for ( int i = 0; i < numPlanes; i++ ) {
+		const float *p = planes[i].ToFloatPtr();
+		const float d = p[0] * wx + p[1] * wy + p[2] * wz + p[3];
+		if ( d < 0.0f ) {
+			continue;
+		}
+		const float r0 = p[0] * modelMatrix[0] + p[1] * modelMatrix[1] + p[2] * modelMatrix[2];
+		const float r1 = p[0] * modelMatrix[4] + p[1] * modelMatrix[5] + p[2] * modelMatrix[6];
+		const float r2 = p[0] * modelMatrix[8] + p[1] * modelMatrix[9] + p[2] * modelMatrix[10];
+		const float r_eff = idMath::Fabs( r0 * ex ) + idMath::Fabs( r1 * ey ) + idMath::Fabs( r2 * ez );
+		if ( d > r_eff ) {
+			tr.pc.c_box_cull_out++;
+			return true;
+		}
+	}
+
+	tr.pc.c_box_cull_in++;
+	return false;
 }
 
 /*

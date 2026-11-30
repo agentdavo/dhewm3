@@ -164,6 +164,7 @@ order may not be correct.
 static void R_TubeDeform( drawSurf_t *surf ) {
 	int		i, j;
 	int		indexes;
+	(void)indexes;
 	const srfTriangles_t *tri;
 static int edgeVerts[6][2] = {
 	{ 0, 1 },

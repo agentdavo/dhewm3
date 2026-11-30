@@ -167,8 +167,7 @@ void idRenderModelOverlay::CreateOverlay( const idRenderModel *model, const idPl
 		// find triangles that need the overlay
 		int numVerts = 0;
 		int numIndexes = 0;
-		int triNum = 0;
-		for ( int index = 0; index < stri->numIndexes; index += 3, triNum++ ) {
+		for ( int index = 0; index < stri->numIndexes; index += 3 ) {
 			int v1 = stri->indexes[index+0];
 			int	v2 = stri->indexes[index+1];
 			int v3 = stri->indexes[index+2];

@@ -759,7 +759,24 @@ void idClip::ClipModelsTouchingBounds_r( const struct clipSector_s *node, listPa
 		}
 	}
 
-	for ( clipLink_t *link = node->clipLinks; link; link = link->nextInSector ) {
+	clipLink_t *link = node->clipLinks;
+	if ( !link ) {
+		return;
+	}
+
+	const int tc = touchCount;
+	const int contentMask = parms.contentMask;
+	const float b0x = parms.bounds[0][0];
+	const float b0y = parms.bounds[0][1];
+	const float b0z = parms.bounds[0][2];
+	const float b1x = parms.bounds[1][0];
+	const float b1y = parms.bounds[1][1];
+	const float b1z = parms.bounds[1][2];
+	idClipModel ** const list = parms.list;
+	int count = parms.count;
+	const int maxCount = parms.maxCount;
+
+	for ( ; link; link = link->nextInSector ) {
 		idClipModel	*check = link->clipModel;
 
 		// if the clip model is enabled
@@ -768,34 +785,35 @@ void idClip::ClipModelsTouchingBounds_r( const struct clipSector_s *node, listPa
 		}
 
 		// avoid duplicates in the list
-		if ( check->touchCount == touchCount ) {
+		if ( check->touchCount == tc ) {
 			continue;
 		}
 
 		// if the clip model does not have any contents we are looking for
-		if ( !( check->contents & parms.contentMask ) ) {
+		if ( !( check->contents & contentMask ) ) {
 			continue;
 		}
 
 		// if the bounds really do overlap
-		if (	check->absBounds[0][0] > parms.bounds[1][0] ||
-				check->absBounds[1][0] < parms.bounds[0][0] ||
-				check->absBounds[0][1] > parms.bounds[1][1] ||
-				check->absBounds[1][1] < parms.bounds[0][1] ||
-				check->absBounds[0][2] > parms.bounds[1][2] ||
-				check->absBounds[1][2] < parms.bounds[0][2] ) {
+		if (	check->absBounds[0][0] > b1x ||
+				check->absBounds[1][0] < b0x ||
+				check->absBounds[0][1] > b1y ||
+				check->absBounds[1][1] < b0y ||
+				check->absBounds[0][2] > b1z ||
+				check->absBounds[1][2] < b0z ) {
 			continue;
 		}
 
-		if ( parms.count >= parms.maxCount ) {
+		if ( count >= maxCount ) {
+			parms.count = count;
 			gameLocal.Warning( "idClip::ClipModelsTouchingBounds_r: max count" );
 			return;
 		}
 
-		check->touchCount = touchCount;
-		parms.list[parms.count] = check;
-		parms.count++;
+		check->touchCount = tc;
+		list[count++] = check;
 	}
+	parms.count = count;
 }
 
 /*
@@ -839,9 +857,10 @@ int idClip::EntitiesTouchingBounds( const idBounds &bounds, int contentMask, idE
 	count = idClip::ClipModelsTouchingBounds( bounds, contentMask, clipModelList, MAX_GENTITIES );
 	entCount = 0;
 	for ( i = 0; i < count; i++ ) {
+		idEntity * const ent = clipModelList[i]->entity;
 		// entity could already be in the list because an entity can use multiple clip models
 		for ( j = 0; j < entCount; j++ ) {
-			if ( entityList[j] == clipModelList[i]->entity ) {
+			if ( entityList[j] == ent ) {
 				break;
 			}
 		}
@@ -850,8 +869,7 @@ int idClip::EntitiesTouchingBounds( const idBounds &bounds, int contentMask, idE
 				gameLocal.Warning( "idClip::EntitiesTouchingBounds: max count" );
 				return entCount;
 			}
-			entityList[entCount] = clipModelList[i]->entity;
-			entCount++;
+			entityList[entCount++] = ent;
 		}
 	}
 
@@ -870,13 +888,13 @@ idClip::GetTraceClipModels
 ====================
 */
 int idClip::GetTraceClipModels( const idBounds &bounds, int contentMask, const idEntity *passEntity, idClipModel **clipModelList ) const {
-	int i, num;
+	int i, num, outNum;
 	idClipModel	*cm;
 	idEntity *passOwner;
 
 	num = ClipModelsTouchingBounds( bounds, contentMask, clipModelList, MAX_GENTITIES );
 
-	if ( !passEntity ) {
+	if ( !passEntity || num == 0 ) {
 		return num;
 	}
 
@@ -886,25 +904,30 @@ int idClip::GetTraceClipModels( const idBounds &bounds, int contentMask, const i
 		passOwner = NULL;
 	}
 
-	for ( i = 0; i < num; i++ ) {
-
-		cm = clipModelList[i];
-
-		// check if we should ignore this entity
-		if ( cm->entity == passEntity ) {
-			clipModelList[i] = NULL;			// don't clip against the pass entity
-		} else if ( cm->entity == passOwner ) {
-			clipModelList[i] = NULL;			// missiles don't clip with their owner
-		} else if ( cm->owner ) {
-			if ( cm->owner == passEntity ) {
-				clipModelList[i] = NULL;		// don't clip against own missiles
-			} else if ( cm->owner == passOwner ) {
-				clipModelList[i] = NULL;		// don't clip against other missiles from same owner
+	outNum = 0;
+	if ( !passOwner ) {
+		for ( i = 0; i < num; i++ ) {
+			cm = clipModelList[i];
+			if ( cm->entity == passEntity || cm->owner == passEntity ) {
+				continue;
 			}
+			clipModelList[outNum++] = cm;
+		}
+	} else {
+		for ( i = 0; i < num; i++ ) {
+			cm = clipModelList[i];
+			// check if we should ignore this entity
+			if ( cm->entity == passEntity || cm->entity == passOwner ) {
+				continue;
+			}
+			if ( cm->owner && ( cm->owner == passEntity || cm->owner == passOwner ) ) {
+				continue;
+			}
+			clipModelList[outNum++] = cm;
 		}
 	}
 
-	return num;
+	return outNum;
 }
 
 /*
@@ -1011,12 +1034,12 @@ void idClip::TranslationEntities( trace_t &results, const idVec3 &start, const i
 	results.endpos = end;
 	results.endAxis = trmAxis;
 
+	radius = -1.0f;
 	if ( !trm ) {
 		traceBounds.FromPointTranslation( start, end - start );
 		radius = 0.0f;
 	} else {
 		traceBounds.FromBoundsTranslation( trm->bounds, start, trmAxis, end - start );
-		radius = trm->bounds.GetRadius();
 	}
 
 	num = GetTraceClipModels( traceBounds, contentMask, passEntity, clipModelList );
@@ -1029,6 +1052,9 @@ void idClip::TranslationEntities( trace_t &results, const idVec3 &start, const i
 		}
 
 		if ( touch->renderModelHandle != -1 ) {
+			if ( radius < 0.0f ) {
+				radius = trm->bounds.GetRadius();
+			}
 			idClip::numRenderModelTraces++;
 			TraceRenderModel( trace, start, end, radius, trmAxis, touch );
 		} else {
@@ -1083,12 +1109,12 @@ bool idClip::Translation( trace_t &results, const idVec3 &start, const idVec3 &e
 		results.endAxis = trmAxis;
 	}
 
+	radius = -1.0f;
 	if ( !trm ) {
 		traceBounds.FromPointTranslation( start, results.endpos - start );
 		radius = 0.0f;
 	} else {
 		traceBounds.FromBoundsTranslation( trm->bounds, start, trmAxis, results.endpos - start );
-		radius = trm->bounds.GetRadius();
 	}
 
 	num = GetTraceClipModels( traceBounds, contentMask, passEntity, clipModelList );
@@ -1101,6 +1127,9 @@ bool idClip::Translation( trace_t &results, const idVec3 &start, const idVec3 &e
 		}
 
 		if ( touch->renderModelHandle != -1 ) {
+			if ( radius < 0.0f ) {
+				radius = trm->bounds.GetRadius();
+			}
 			idClip::numRenderModelTraces++;
 			TraceRenderModel( trace, start, end, radius, trmAxis, touch );
 		} else {
@@ -1230,7 +1259,7 @@ bool idClip::Motion( trace_t &results, const idVec3 &start, const idVec3 &end, c
 
 	trm = TraceModelForClipModel( mdl );
 
-	radius = trm->bounds.GetRadius();
+	radius = -1.0f;
 
 	if ( !passEntity || passEntity->entityNumber != ENTITYNUM_WORLD ) {
 		// translational collision with world
@@ -1267,6 +1296,9 @@ bool idClip::Motion( trace_t &results, const idVec3 &start, const idVec3 &end, c
 			}
 
 			if ( touch->renderModelHandle != -1 ) {
+				if ( radius < 0.0f ) {
+					radius = trm->bounds.GetRadius();
+				}
 				idClip::numRenderModelTraces++;
 				TraceRenderModel( trace, start, end, radius, trmAxis, touch );
 			} else {
@@ -1452,7 +1484,7 @@ int idClip::Contents( const idVec3 &start, const idClipModel *mdl, const idMat3 
 		traceBounds[1] = trm->bounds[1] + start;
 	}
 
-	num = GetTraceClipModels( traceBounds, -1, passEntity, clipModelList );
+	num = GetTraceClipModels( traceBounds, contentMask, passEntity, clipModelList );
 
 	for ( i = 0; i < num; i++ ) {
 		touch = clipModelList[i];

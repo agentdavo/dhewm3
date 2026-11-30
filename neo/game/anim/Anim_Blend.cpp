@@ -1788,20 +1788,22 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 
 		ptr = jointFrame;
 		mixWeight = 0.0f;
+		const int *channelJoints = modelDef->GetChannelJoints( channel );
+		const int numChannelJoints = modelDef->NumJointsOnChannel( channel );
 		for( i = 0; i < numAnims; i++ ) {
 			if ( animWeights[ i ] > 0.0f ) {
 				mixWeight += animWeights[ i ];
 				lerp = animWeights[ i ] / mixWeight;
 				md5anim = anim->MD5Anim( i );
 				if ( frame ) {
-					md5anim->GetSingleFrame( frame - 1, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+					md5anim->GetSingleFrame( frame - 1, ptr, channelJoints, numChannelJoints );
 				} else {
-					md5anim->GetInterpolatedFrame( frametime, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+					md5anim->GetInterpolatedFrame( frametime, ptr, channelJoints, numChannelJoints );
 				}
 
 				// only blend after the first anim is mixed in
 				if ( ptr != jointFrame ) {
-					SIMDProcessor->BlendJoints( jointFrame, ptr, lerp, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+					SIMDProcessor->BlendJoints( jointFrame, ptr, lerp, channelJoints, numChannelJoints );
 				}
 
 				ptr = mixFrame;
@@ -3718,13 +3720,17 @@ void idAnimator::GetDelta( int fromtime, int totime, idVec3 &delta ) const {
 
 	blend = channels[ ANIMCHANNEL_ALL ];
 	for( i = 0; i < ANIM_MaxAnimsPerChannel; i++, blend++ ) {
-		blend->BlendDelta( fromtime, totime, delta, blendWeight );
+		if ( blend->animNum ) {
+			blend->BlendDelta( fromtime, totime, delta, blendWeight );
+		}
 	}
 
 	if ( modelDef->Joints()[ 0 ].channel ) {
 		blend = channels[ modelDef->Joints()[ 0 ].channel ];
 		for( i = 0; i < ANIM_MaxAnimsPerChannel; i++, blend++ ) {
-			blend->BlendDelta( fromtime, totime, delta, blendWeight );
+			if ( blend->animNum ) {
+				blend->BlendDelta( fromtime, totime, delta, blendWeight );
+			}
 		}
 	}
 }
@@ -3750,13 +3756,17 @@ bool idAnimator::GetDeltaRotation( int fromtime, int totime, idMat3 &delta ) con
 
 	blend = channels[ ANIMCHANNEL_ALL ];
 	for( i = 0; i < ANIM_MaxAnimsPerChannel; i++, blend++ ) {
-		blend->BlendDeltaRotation( fromtime, totime, q, blendWeight );
+		if ( blend->animNum ) {
+			blend->BlendDeltaRotation( fromtime, totime, q, blendWeight );
+		}
 	}
 
 	if ( modelDef->Joints()[ 0 ].channel ) {
 		blend = channels[ modelDef->Joints()[ 0 ].channel ];
 		for( i = 0; i < ANIM_MaxAnimsPerChannel; i++, blend++ ) {
-			blend->BlendDeltaRotation( fromtime, totime, q, blendWeight );
+			if ( blend->animNum ) {
+				blend->BlendDeltaRotation( fromtime, totime, q, blendWeight );
+			}
 		}
 	}
 
@@ -3827,7 +3837,7 @@ bool idAnimator::GetBounds( int currentTime, idBounds &bounds ) {
 	blend = channels[ 0 ];
 	for( i = ANIMCHANNEL_ALL; i < ANIM_NumAnimChannels; i++ ) {
 		for( j = 0; j < ANIM_MaxAnimsPerChannel; j++, blend++ ) {
-			if ( blend->AddBounds( currentTime, bounds, removeOriginOffset ) ) {
+			if ( blend->animNum && blend->AddBounds( currentTime, bounds, removeOriginOffset ) ) {
 				count++;
 			}
 		}
@@ -4072,23 +4082,24 @@ void idAnimator::ClearAFPose( void ) {
 	AFPoseTime = 0;
 }
 
+static idCVar anim_showSkel( "r_showSkel", "0", CVAR_RENDERER | CVAR_INTEGER, "", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
+
 /*
 =====================
 idAnimator::ServiceAnims
 =====================
 */
 void idAnimator::ServiceAnims( int fromtime, int totime ) {
-	int			i, j;
 	idAnimBlend	*blend;
 
 	if ( !modelDef ) {
 		return;
 	}
 
-	if ( modelDef->ModelHandle() ) {
+	if ( modelDef->ModelHandle() && entity ) {
 		blend = channels[ 0 ];
-		for( i = 0; i < ANIM_NumAnimChannels; i++ ) {
-			for( j = 0; j < ANIM_MaxAnimsPerChannel; j++, blend++ ) {
+		for( int idx = 0; idx < ANIM_NumAnimChannels * ANIM_MaxAnimsPerChannel; idx++, blend++ ) {
+			if ( blend->animNum ) {
 				blend->CallFrameCommands( entity, fromtime, totime );
 			}
 		}
@@ -4111,7 +4122,6 @@ idAnimator::IsAnimating
 =====================
 */
 bool idAnimator::IsAnimating( int currentTime ) const {
-	int					i, j;
 	const idAnimBlend	*blend;
 
 	if ( !modelDef || !modelDef->ModelHandle() ) {
@@ -4124,11 +4134,10 @@ bool idAnimator::IsAnimating( int currentTime ) const {
 	}
 
 	blend = channels[ 0 ];
-	for( i = 0; i < ANIM_NumAnimChannels; i++ ) {
-		for( j = 0; j < ANIM_MaxAnimsPerChannel; j++, blend++ ) {
-			if ( !blend->IsDone( currentTime ) ) {
-				return true;
-			}
+	for( int idx = 0; idx < ANIM_NumAnimChannels * ANIM_MaxAnimsPerChannel; idx++, blend++ ) {
+		if ( !( ( !blend->frame && ( blend->endtime > 0 ) && ( currentTime >= blend->endtime ) ) ||
+		        ( ( blend->blendEndValue <= 0.0f ) && ( currentTime >= ( blend->blendStartTime + blend->blendDuration ) ) ) ) ) {
+			return true;
 		}
 	}
 
@@ -4141,7 +4150,6 @@ idAnimator::FrameHasChanged
 =====================
 */
 bool idAnimator::FrameHasChanged( int currentTime ) const {
-	int					i, j;
 	const idAnimBlend	*blend;
 
 	if ( !modelDef || !modelDef->ModelHandle() ) {
@@ -4154,11 +4162,9 @@ bool idAnimator::FrameHasChanged( int currentTime ) const {
 	}
 
 	blend = channels[ 0 ];
-	for( i = 0; i < ANIM_NumAnimChannels; i++ ) {
-		for( j = 0; j < ANIM_MaxAnimsPerChannel; j++, blend++ ) {
-			if ( blend->FrameHasChanged( currentTime ) ) {
-				return true;
-			}
+	for( int idx = 0; idx < ANIM_NumAnimChannels * ANIM_MaxAnimsPerChannel; idx++, blend++ ) {
+		if ( blend->animNum && blend->FrameHasChanged( currentTime ) ) {
+			return true;
 		}
 	}
 
@@ -4187,8 +4193,6 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 	const jointMod_t *	jointMod;
 	const idJointQuat *	defaultPose;
 
-	static idCVar		r_showSkel( "r_showSkel", "0", CVAR_RENDERER | CVAR_INTEGER, "", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
-
 	if ( gameLocal.inCinematic && gameLocal.skipCinematic ) {
 		return false;
 	}
@@ -4197,7 +4201,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 		return false;
 	}
 
-	if ( !force && !r_showSkel.GetInteger() ) {
+	if ( !force && !anim_showSkel.GetInteger() ) {
 		if ( lastTransformTime == currentTime ) {
 			return false;
 		}
@@ -4209,7 +4213,8 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 	lastTransformTime = currentTime;
 	stoppedAnimatingUpdate = false;
 
-	if ( entity && ( ( g_debugAnim.GetInteger() == entity->entityNumber ) || ( g_debugAnim.GetInteger() == -2 ) ) ) {
+	const int debugAnim = g_debugAnim.GetInteger();
+	if ( entity && debugAnim != -1 && ( ( debugAnim == entity->entityNumber ) || ( debugAnim == -2 ) ) ) {
 		debugInfo = true;
 		gameLocal.Printf( "---------------\n%d: entity '%s':\n", gameLocal.time, entity->GetName() );
 		gameLocal.Printf( "model '%s':\n", modelDef->GetModelName() );
@@ -4240,7 +4245,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 	baseBlend = 0.0f;
 	blend = channels[ ANIMCHANNEL_ALL ];
 	for( j = 0; j < ANIM_MaxAnimsPerChannel; j++, blend++ ) {
-		if ( blend->BlendAnim( currentTime, ANIMCHANNEL_ALL, numJoints, jointFrame, baseBlend, removeOriginOffset, false, debugInfo ) ) {
+		if ( blend->animNum && blend->BlendAnim( currentTime, ANIMCHANNEL_ALL, numJoints, jointFrame, baseBlend, removeOriginOffset, false, debugInfo ) ) {
 			hasAnim = true;
 			if ( baseBlend >= 1.0f ) {
 				break;
@@ -4261,7 +4266,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 			blendWeight = baseBlend;
 			blend = channels[ i ];
 			for( j = 0; j < ANIM_MaxAnimsPerChannel; j++, blend++ ) {
-				if ( blend->BlendAnim( currentTime, i, numJoints, jointFrame, blendWeight, removeOriginOffset, false, debugInfo ) ) {
+				if ( blend->animNum && blend->BlendAnim( currentTime, i, numJoints, jointFrame, blendWeight, removeOriginOffset, false, debugInfo ) ) {
 					hasAnim = true;
 					if ( blendWeight >= 1.0f ) {
 						// fully blended
@@ -4281,7 +4286,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 		blend = channels[ ANIMCHANNEL_EYELIDS ];
 		blendWeight = baseBlend;
 		for( j = 0; j < ANIM_MaxAnimsPerChannel; j++, blend++ ) {
-			if ( blend->BlendAnim( currentTime, ANIMCHANNEL_EYELIDS, numJoints, jointFrame, blendWeight, removeOriginOffset, true, debugInfo ) ) {
+			if ( blend->animNum && blend->BlendAnim( currentTime, ANIMCHANNEL_EYELIDS, numJoints, jointFrame, blendWeight, removeOriginOffset, true, debugInfo ) ) {
 				hasAnim = true;
 				if ( blendWeight >= 1.0f ) {
 					// fully blended
@@ -4292,7 +4297,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force ) {
 	}
 
 	// blend the articulated figure pose
-	if ( BlendAFPose( jointFrame ) ) {
+	if ( AFPoseJoints.Num() && BlendAFPose( jointFrame ) ) {
 		hasAnim = true;
 	}
 

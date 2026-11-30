@@ -1249,16 +1249,12 @@ int idDeviceContext::DrawText( const char *text, float textScale, int textAlign,
 	float		y;
 	float		textWidth;
 
-	float		charSkip = MaxCharWidth( textScale ) + 1;
-	float		lineSkip = MaxCharHeight( textScale );
-
-	float		cursorSkip = ( cursor >= 0 ? charSkip : 0 );
-
-	bool		lineBreak, wordBreak;
-
 	SetFontByScale( textScale );
+	const float useScale = textScale * useFont->glyphScale;
+	const float charSkip = idMath::FtoiFast( activeFont->maxWidth * useScale ) + 1;
+	const float lineSkip = idMath::FtoiFast( activeFont->maxHeight * useScale );
+	bool lineBreak, wordBreak;
 
-	textWidth = 0;
 	newLinePtr = NULL;
 
 	if (!calcOnly && !(text && *text)) {
@@ -1294,15 +1290,9 @@ int idDeviceContext::DrawText( const char *text, float textScale, int textAlign,
 			}
 		}
 
-		int nextCharWidth = ( idStr::CharIsPrintable(*p) ? CharWidth( *p, textScale ) : cursorSkip );
-		// FIXME: this is a temp hack until the guis can be fixed not not overflow the bounding rectangles
-		//		  the side-effect is that list boxes and edit boxes will draw over their scroll bars
-		//	The following line and the !linebreak in the if statement below should be removed
-		nextCharWidth = 0;
-
-		if ( !lineBreak && ( textWidth + nextCharWidth ) > rectDraw.w ) {
-			// The next character will cause us to overflow, if we haven't yet found a suitable
-			// break spot, set it to be this character
+		// Existing GUIs wrap based on the accumulated width before the next character.
+		if ( !lineBreak && textWidth > rectDraw.w ) {
+			// Use this character as the break point if there is no earlier one.
 			if ( len > 0 && newLine == 0 ) {
 				newLine = len;
 				newLinePtr = p;
@@ -1379,7 +1369,7 @@ int idDeviceContext::DrawText( const char *text, float textScale, int textAlign,
 		buff[len] = '\0';
 		// update the width
 		if ( *( buff + len - 1 ) != C_COLOR_ESCAPE && (len <= 1 || *( buff + len - 2 ) != C_COLOR_ESCAPE)) {
-			textWidth += textScale * useFont->glyphScale * useFont->glyphs[ (const unsigned char)*( buff + len - 1 ) ].xSkip;
+			textWidth += textScale * useFont->glyphScale * useFont->glyphs[static_cast<unsigned char>( buff[len - 1] )].xSkip;
 		}
 	}
 

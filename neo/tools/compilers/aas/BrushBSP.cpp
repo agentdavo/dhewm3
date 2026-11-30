@@ -1359,6 +1359,7 @@ leads from the outside leaf to a specific occupied leaf.
 */
 void idBrushBSP::LeakFile( const idStr &fileName ) {
 	int count, next, s;
+	(void)count;
 	idVec3 mid;
 	idFile *lineFile;
 	idBrushBSPNode *node, *nextNode = NULL;

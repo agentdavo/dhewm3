@@ -31,6 +31,11 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "idlib/geometry/TraceModel.h"
 
+#if defined(__riscv_vector) && defined(__GNUC__) && !defined(__clang__)
+/* Prevent GCC RVV auto-vectorization of tiny convex-hull/polytope ops (110 vsetvli, 5 spills). */
+#pragma GCC optimize("no-tree-vectorize")
+#endif
+
 /*
 ============
 idTraceModel::SetupBox

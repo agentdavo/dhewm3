@@ -518,7 +518,7 @@ private:
 	void					MapPopulate( void );
 	void					MapClear( bool clearClients );
 
-	pvsHandle_t				GetClientPVS( idPlayer *player, pvsType_t type );
+	pvsHandle_t				GetClientPVS( idPlayer *player );
 	void					SetupPlayerPVS( void );
 	void					FreePlayerPVS( void );
 	void					UpdateGravity( void );

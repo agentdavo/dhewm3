@@ -121,17 +121,20 @@ idSmokeParticles::FreeSmokes
 ================
 */
 void idSmokeParticles::FreeSmokes( void ) {
+	const int now = gameLocal.time;
 	for ( int activeStageNum = 0; activeStageNum < activeStages.Num(); activeStageNum++ ) {
 		singleSmoke_t *smoke, *next, *last;
 
 		activeSmokeStage_t *active = &activeStages[activeStageNum];
 		const idParticleStage *stage = active->stage;
+		const float lifeMs = stage->particleLife * 1000.0f;
 
 		for ( last = NULL, smoke = active->smokes; smoke; smoke = next ) {
 			next = smoke->next;
 
-			float frac = (float)( gameLocal.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
-			if ( frac >= 1.0f ) {
+			const float elapsed = (float)( now - smoke->privateStartTime );
+			const bool expired = ( lifeMs > 0.0f ) ? ( elapsed >= lifeMs ) : ( ( elapsed / lifeMs ) >= 1.0f );
+			if ( expired ) {
 				// remove the particle from the stage list
 				if ( last != NULL ) {
 					last->next = smoke->next;

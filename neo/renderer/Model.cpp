@@ -583,6 +583,8 @@ Extends the bounds of deformed surfaces so they don't cull incorrectly at screen
 void idRenderModelStatic::FinishSurfaces() {
 	int			i;
 	int			totalVerts, totalIndexes;
+	(void)totalVerts;
+	(void)totalIndexes;
 
 	purged = false;
 

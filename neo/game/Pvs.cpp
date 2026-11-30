@@ -1210,11 +1210,14 @@ bool idPVS::InCurrentPVS( const pvsHandle_t handle, const int *targetAreas, int 
 		gameLocal.Error( "idPVS::InCurrentPVS: invalid handle" );
 	}
 
+	const byte * const pvs = currentPVS[handle.i].pvs;
+	const int nAreas = numAreas;
 	for ( i = 0; i < numTargetAreas; i++ ) {
-		if ( targetAreas[i] < 0 || targetAreas[i] >= numAreas ) {
+		const int area = targetAreas[i];
+		if ( (unsigned int)area >= (unsigned int)nAreas ) {
 			continue;
 		}
-		if ( currentPVS[handle.i].pvs[targetAreas[i]>>3] & (1 << (targetAreas[i]&7)) ) {
+		if ( pvs[area>>3] & (1 << (area&7)) ) {
 			return true;
 		}
 	}

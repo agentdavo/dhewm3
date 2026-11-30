@@ -5,6 +5,13 @@
 // (I'm doing this instead of renaming stb_vorbis.h to stb_vorbis.c so the configuration
 //  like STB_VORBIS_BIG_ENDIAN etc can be done here in code)
 
+#if defined(__riscv_vector) && defined(__GNUC__) && !defined(__clang__)
+/* GCC RVV auto-vectorization turns stb_vorbis's 8-point IMDCT butterflies into
+ * 128 vcompress.vm + 48 vrgather.vv + 80 vslideup.vi + 64 vsetvli + 39 spills
+ * to replace only 5 scalar FP ops; keep scalar FP codegen cleanly spill-free. */
+#pragma GCC optimize("no-tree-vectorize")
+#endif
+
 #if D3_IS_BIG_ENDIAN
   #define STB_VORBIS_BIG_ENDIAN
 #endif

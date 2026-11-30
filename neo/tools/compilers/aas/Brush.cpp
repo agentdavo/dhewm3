@@ -813,6 +813,7 @@ idBrush::AddBevelsForAxialBox
 
 void idBrush::AddBevelsForAxialBox( void ) {
 	int axis, dir, i, j, k, l, order;
+	(void)order;
 	idBrushSide *side, *newSide;
 	idPlane plane;
 	idVec3 normal, vec;
